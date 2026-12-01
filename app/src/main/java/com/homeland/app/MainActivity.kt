@@ -1,5 +1,9 @@
 package com.homeland.app
 
+import android.os.BatteryManager
+import androidx.compose.ui.graphics.asImageBitmap
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -703,7 +707,10 @@ fun VipCountdownCard(userVipExpiry: Long, theme: ThemeConfig) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, theme: ThemeConfig, savedPin: String?, wifiOnlyMode: Boolean = false, onWifiOnlyChanged: (Boolean) -> Unit = {}, appLanguage: String, onLanguageChanged: (String) -> Unit, kidsMode: Boolean, onKidsModeChanged: (Boolean) -> Unit, isTv: Boolean, tvSessionCode: String?, onLogout: () -> Unit, onSwitchProfile: () -> Unit, onPlay: (Movie) -> Unit, onBack: () -> Unit = {}) {
-    val context = LocalContext.current; var showAdminPanel by remember { mutableStateOf(false) }; var showDownloads by remember { mutableStateOf(false) }; var showLanguageDialog by remember { mutableStateOf(false) }; var showTvRemoteDialog by remember { mutableStateOf(false) }; var couponCode by remember { mutableStateOf("") }; val isVip = userVipExpiry > System.currentTimeMillis(); var showPaymentDialog by remember { mutableStateOf(false) }
+   var showMerch by remember { mutableStateOf(false) }
+var showTrivia by remember { mutableStateOf(false) }
+var showPremiumName by remember { mutableStateOf(false) } 
+val context = LocalContext.current; var showAdminPanel by remember { mutableStateOf(false) }; var showDownloads by remember { mutableStateOf(false) }; var showLanguageDialog by remember { mutableStateOf(false) }; var showTvRemoteDialog by remember { mutableStateOf(false) }; var couponCode by remember { mutableStateOf("") }; val isVip = userVipExpiry > System.currentTimeMillis(); var showPaymentDialog by remember { mutableStateOf(false) }
     var autoDownloadUsb by remember { mutableStateOf(context.getSharedPreferences("homeland_prefs", Context.MODE_PRIVATE).getBoolean("auto_usb_download", false)) }
     var socialLinks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(Unit) { FirebaseFirestore.getInstance().collection("config").document("social_links").addSnapshotListener { snapshot, _ -> if (snapshot != null && snapshot.exists()) socialLinks = mapOf("whatsapp" to (snapshot.getString("whatsapp") ?: ""), "telegram" to (snapshot.getString("telegram") ?: ""), "tiktok" to (snapshot.getString("tiktok") ?: ""), "twitter" to (snapshot.getString("twitter") ?: ""), "instagram" to (snapshot.getString("instagram") ?: "")) } }
@@ -743,7 +750,10 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
                         SettingsRowWithSwitch(icon = Icons.Default.Wifi, title = "Wi-Fi Only Streaming", checked = wifiOnlyMode, onCheckedChange = onWifiOnlyChanged); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                        if (isTv) { SettingsRowWithSwitch(icon = Icons.Default.Save, title = "Auto-Download to USB", checked = autoDownloadUsb, onCheckedChange = { autoDownloadUsb = it; prefs.edit().putBoolean("auto_usb_download", it).apply(); if (it) { val workRequest = androidx.work.OneTimeWorkRequestBuilder<UsbDownloadWorker>().build(); androidx.work.WorkManager.getInstance(context).enqueue(workRequest); Toast.makeText(context, "Downloading latest 5 movies to USB...", Toast.LENGTH_SHORT).show() } }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (!isVip) { SettingsRow(icon = Icons.Default.ConfirmationNumber, title = "Redeem Coupon", onClick = { showCouponDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
-                        if (auth.currentUser?.email == ADMIN_EMAIL) { SettingsRow(icon = Icons.Default.AdminPanelSettings, title = "Admin Panel (2FA)", onClick = { showAdmin2faDialog = true }, iconTint = theme.primary, titleColor = theme.primary); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
+                        if (!isTv) { SettingsRow(icon = Icons.Default.ShoppingBag, title = "Merch Store", onClick = { showMerch = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
+if (!isVip) { SettingsRow(icon = Icons.Default.Star, title = "Steal VIP Day (Trivia)", onClick = { showTrivia = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
+SettingsRow(icon = Icons.Default.Badge, title = "Premium Username", onClick = { showPremiumName = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+if (auth.currentUser?.email == ADMIN_EMAIL) { SettingsRow(icon = Icons.Default.AdminPanelSettings, title = "Admin Panel (2FA)", onClick = { showAdmin2faDialog = true }, iconTint = theme.primary, titleColor = theme.primary); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         SettingsRow(icon = Icons.Default.Logout, title = "Log Out", onClick = { auth.signOut(); onLogout() }, iconTint = Color.Red, titleColor = Color.Red)
                     }
                 }
@@ -1084,5 +1094,78 @@ fun TvLiveScreen(gridState: LazyGridState, theme: ThemeConfig, userVipExpiry: Lo
                 }
             }
         }
+    }
+}
+
+// 🔥 IDEA 49: MERCH STORE
+@Composable
+fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
+    val context = LocalContext.current
+    Column(modifier = Modifier.fillMaxSize().background(theme.background).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }; Text("Homeland Merch", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+        Spacer(Modifier.height(16.dp))
+        Text("Redeem your Coins for exclusive gear!", color = Color.Gray)
+        Spacer(Modifier.height(24.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(3) { index ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E)), shape = RoundedCornerShape(16.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.size(80.dp).background(Color.DarkGray, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.ShoppingBag, null, tint = Color.White) }
+                        Spacer(Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if(index==0) "Homeland T-Shirt" else if(index==1) "Homeland Cap" else "VJ Junior Hoodie", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("${500 * (index + 1)} Coins", color = Color(0xFFFCDC04), fontWeight = FontWeight.Bold)
+                        }
+                        Button(onClick = { Toast.makeText(context, "Insufficient Coins!", Toast.LENGTH_SHORT).show() }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary)) { Text("Redeem") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 🔥 IDEA 20: WATCH WITH A STRANGER DIALOG
+@Composable
+fun StrangerMatchDialog(onDismiss: () -> Unit, onMatchFound: (String) -> Unit) {
+    val db = FirebaseFirestore.getInstance()
+    var isSearching by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        db.collection("watch_parties").whereEqualTo("isPublic", true).limit(1).get().addOnSuccessListener { snap ->
+            if (!snap.isEmpty) { onMatchFound(snap.documents[0].id) } 
+            else { val newCode = (100000..999999).random().toString(); db.collection("watch_parties").document(newCode).set(mapOf("isPublic" to true, "movieUrl" to "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8")); onMatchFound(newCode) }
+            isSearching = false
+        }
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Matching...", color = Color.White) }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { CircularProgressIndicator(color = Color(0xFF3B82F6)); Spacer(Modifier.height(16.dp)); Text("Finding someone to watch with...", color = Color.Gray) } }, confirmButton = {}, containerColor = Color(0xFF15171E))
+}
+
+// 🔥 IDEA 26: STEAL VIP TRIVIA
+@Composable
+fun StealVipTriviaDialog(theme: ThemeConfig, onDismiss: () -> Unit, userUid: String) {
+    var question by remember { mutableStateOf("Which movie features a blue alien on Pandora?") }
+    var options by remember { mutableStateOf(listOf("Avatar", "Star Wars", "Guardians")) }
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Steal VIP Day!", color = Color.White) },
+        text = { Column { Text(question, color = Color.White); Spacer(Modifier.height(16.dp)); options.forEach { opt -> Button(onClick = { if(opt == "Avatar") { FirebaseFirestore.getInstance().collection("users").document(userUid).update("homelandVipExpiry", System.currentTimeMillis() + 86400000L); Toast.makeText(theme.let { LocalContext.current }, "You won 1 Day VIP!", Toast.LENGTH_LONG).show() }; onDismiss() }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15171E))) { Text(opt, color = Color.White) } } } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E)
+    )
+}
+
+// 🔥 IDEA 45: PREMIUM USERNAME
+@Composable
+fun PremiumUsernameDialog(theme: ThemeConfig, onDismiss: () -> Unit) {
+    var username by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Claim Premium Username", color = Color.White) }, text = { Column { Text("Cost: 500 Coins", color = Color(0xFFFCDC04)); OutlinedTextField(value = username, onValueChange = { username = it }, placeholder = { Text("@king_junior") }) } }, confirmButton = { Button(onClick = { Toast.makeText(theme.let { LocalContext.current }, "Username claimed!", Toast.LENGTH_SHORT).show(); onDismiss() }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary)) { Text("Claim") } }, containerColor = Color(0xFF15171E))
+}
+
+// 🔥 IDEA 73: AMBIENT MODE (For TV)
+@Composable
+fun AmbientModeTV(theme: ThemeConfig) {
+    var currentImage by remember { mutableStateOf(0) }
+    val images = listOf("https://images.unsplash.com/photo-1536440136628-849c177e76a1", "https://images.unsplash.com/photo-1485846234645-a62644f84728", "https://images.unsplash.com/photo-1574267432553-4b4628081c31")
+    LaunchedEffect(Unit) { while(true) { delay(10000); currentImage = (currentImage + 1) % images.size } }
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        AsyncImage(model = images[currentImage], contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().blur(20.dp), alpha = 0.5f)
+        Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) { Text("HOMELAND", color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.Black, letterSpacing = 10.sp); Text("Ambient Mode", color = theme.primary, fontSize = 20.sp) }
     }
 }
