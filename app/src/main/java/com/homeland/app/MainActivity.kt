@@ -1152,22 +1152,143 @@ fun TvLiveScreen(gridState: LazyGridState, theme: ThemeConfig, userVipExpiry: Lo
 @Composable
 fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
     val context = LocalContext.current
+    val db = FirebaseFirestore.getInstance()
+    var merchItems by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    
+    var selectedItemToBuy by remember { mutableStateOf<Map<String, Any>?>(null) }
+    var showOrderDialog by remember { mutableStateOf(false) }
+    var phoneInput by remember { mutableStateOf("") }
+    var addressInput by remember { mutableStateOf("") }
+    var isOrdering by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        db.collection("homeland_merch").addSnapshotListener { snap, _ ->
+            if (snap != null) {
+                // Sort so out-of-stock items go to the bottom
+                merchItems = snap.documents.map { it.data ?: emptyMap() }
+                    .sortedByDescending { it["inStock"] as? Boolean ?: true }
+            }
+            isLoading = false
+        }
+    }
+
+    if (showOrderDialog && selectedItemToBuy != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isOrdering) showOrderDialog = false },
+            title = { Text("Complete Your Order", color = Color.White) },
+            text = {
+                Column {
+                    Text("Item: ${selectedItemToBuy!!["name"]}", color = Color(0xFFFCDC04), fontWeight = FontWeight.Bold)
+                    Text("Price: UGX ${selectedItemToBuy!!["priceUgx"]}", color = Color.White)
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedTextField(
+                        value = phoneInput, 
+                        onValueChange = { phoneInput = it }, 
+                        placeholder = { Text("Phone Number for delivery") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = addressInput, 
+                        onValueChange = { addressInput = it }, 
+                        placeholder = { Text("Delivery Address") },
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (phoneInput.isNotBlank() && addressInput.isNotBlank()) {
+                            isOrdering = true
+                            val orderData = hashMapOf(
+                                "userEmail" to (FirebaseAuth.getInstance().currentUser?.email ?: "Unknown"),
+                                "itemName" to (selectedItemToBuy!!["name"] ?: ""),
+                                "priceUgx" to (selectedItemToBuy!!["priceUgx"] ?: ""),
+                                "phone" to phoneInput,
+                                "address" to addressInput,
+                                "status" to "pending",
+                                "timestamp" to System.currentTimeMillis()
+                            )
+                            db.collection("merch_orders").add(orderData).addOnSuccessListener {
+                                isOrdering = false
+                                showOrderDialog = false
+                                phoneInput = ""
+                                addressInput = ""
+                                Toast.makeText(context, "Order placed! We will call you.", Toast.LENGTH_LONG).show()
+                            }.addOnFailureListener {
+                                isOrdering = false
+                                Toast.makeText(context, "Failed to place order.", Toast.LENGTH_SHORT).show()
+                            }
+                        } else Toast.makeText(context, "Please fill all fields", Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = !isOrdering,
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.primary)
+                ) {
+                    if (isOrdering) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp)) else Text("Place Order")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showOrderDialog = false }) { Text("Cancel", color = Color.Gray) } },
+            containerColor = Color(0xFF15171E)
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(theme.background).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }; Text("Homeland Merch", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+        Row(verticalAlignment = Alignment.CenterVertically) { 
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }; 
+            Text("Homeland Merch", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) 
+        }
         Spacer(Modifier.height(16.dp))
-        Text("Redeem your Coins for exclusive gear!", color = Color.Gray)
+        Text("Support the app and get exclusive gear delivered to you!", color = Color.Gray)
         Spacer(Modifier.height(24.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            items(3) { index ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E)), shape = RoundedCornerShape(16.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(80.dp).background(Color.DarkGray, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.ShoppingBag, null, tint = Color.White) }
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(if(index==0) "Homeland T-Shirt" else if(index==1) "Homeland Cap" else "VJ Junior Hoodie", color = Color.White, fontWeight = FontWeight.Bold)
-                            Text("${500 * (index + 1)} Coins", color = Color(0xFFFCDC04), fontWeight = FontWeight.Bold)
+        
+        if (isLoading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.primary) }
+        } else if (merchItems.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No merch available right now.", color = Color.Gray) }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(merchItems) { item ->
+                    val isInStock = item["inStock"] as? Boolean ?: true
+                    
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E)), shape = RoundedCornerShape(16.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            
+                            // Image Placeholder
+                            Box(modifier = Modifier.size(80.dp).background(Color.DarkGray, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { 
+                                Icon(Icons.Default.ShoppingBag, null, tint = Color.White) 
+                            }
+                            
+                            Spacer(modifier = Modifier.width(16.dp))
+                            
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item["name"] as? String ?: "Unknown Item", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("UGX ${item["priceUgx"]}", color = Color(0xFFFCDC04), fontWeight = FontWeight.Bold)
+                                
+                                if (!isInStock) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("SOLD OUT", color = Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                            
+                            Button(
+                                onClick = { 
+                                    if (isInStock) {
+                                        selectedItemToBuy = item
+                                        showOrderDialog = true 
+                                    }
+                                }, 
+                                enabled = isInStock,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isInStock) theme.primary else Color.DarkGray,
+                                    disabledContainerColor = Color.DarkGray
+                                )
+                            ) { 
+                                Text(if (isInStock) "Buy Now" else "Sold Out", color = if(isInStock) Color.White else Color.Gray) 
+                            }
                         }
-                        Button(onClick = { Toast.makeText(context, "Insufficient Coins!", Toast.LENGTH_SHORT).show() }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary)) { Text("Redeem") }
                     }
                 }
             }
