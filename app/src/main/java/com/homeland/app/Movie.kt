@@ -24,7 +24,9 @@ data class Movie(
     val episodes: List<Episode> = emptyList(),
     val isAdult: Boolean = false,
     val yocId: String = "",
-    val streamToken: String = ""
+    val streamToken: String = "",
+    val partyCode: String? = null,
+    val isHost: Boolean = false
 )
 
 data class TvChannel(
