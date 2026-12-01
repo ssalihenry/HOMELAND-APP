@@ -1177,11 +1177,12 @@ fun StrangerMatchDialog(onDismiss: () -> Unit, onMatchFound: (String) -> Unit) {
 // 🔥 IDEA 26: STEAL VIP TRIVIA
 @Composable
 fun StealVipTriviaDialog(theme: ThemeConfig, onDismiss: () -> Unit, userUid: String) {
+    val context = LocalContext.current // 🔥 FIX: Extract context here
     var question by remember { mutableStateOf("Which movie features a blue alien on Pandora?") }
     var options by remember { mutableStateOf(listOf("Avatar", "Star Wars", "Guardians")) }
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("Steal VIP Day!", color = Color.White) },
-        text = { Column { Text(question, color = Color.White); Spacer(Modifier.height(16.dp)); options.forEach { opt -> Button(onClick = { if(opt == "Avatar") { FirebaseFirestore.getInstance().collection("users").document(userUid).update("homelandVipExpiry", System.currentTimeMillis() + 86400000L); Toast.makeText(theme.let { LocalContext.current }, "You won 1 Day VIP!", Toast.LENGTH_LONG).show() }; onDismiss() }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15171E))) { Text(opt, color = Color.White) } } } },
+        text = { Column { Text(question, color = Color.White); Spacer(Modifier.height(16.dp)); options.forEach { opt -> Button(onClick = { if(opt == "Avatar") { FirebaseFirestore.getInstance().collection("users").document(userUid).update("homelandVipExpiry", System.currentTimeMillis() + 86400000L); Toast.makeText(context, "You won 1 Day VIP!", Toast.LENGTH_LONG).show() }; onDismiss() }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15171E))) { Text(opt, color = Color.White) } } } },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E)
     )
 }
@@ -1189,8 +1190,9 @@ fun StealVipTriviaDialog(theme: ThemeConfig, onDismiss: () -> Unit, userUid: Str
 // 🔥 IDEA 45: PREMIUM USERNAME
 @Composable
 fun PremiumUsernameDialog(theme: ThemeConfig, onDismiss: () -> Unit) {
+    val context = LocalContext.current // 🔥 FIX: Extract context here
     var username by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Claim Premium Username", color = Color.White) }, text = { Column { Text("Cost: 500 Coins", color = Color(0xFFFCDC04)); OutlinedTextField(value = username, onValueChange = { username = it }, placeholder = { Text("@king_junior") }) } }, confirmButton = { Button(onClick = { Toast.makeText(theme.let { LocalContext.current }, "Username claimed!", Toast.LENGTH_SHORT).show(); onDismiss() }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary)) { Text("Claim") } }, containerColor = Color(0xFF15171E))
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Claim Premium Username", color = Color.White) }, text = { Column { Text("Cost: 500 Coins", color = Color(0xFFFCDC04)); OutlinedTextField(value = username, onValueChange = { username = it }, placeholder = { Text("@king_junior") }) } }, confirmButton = { Button(onClick = { Toast.makeText(context, "Username claimed!", Toast.LENGTH_SHORT).show(); onDismiss() }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary)) { Text("Claim") } }, containerColor = Color(0xFF15171E))
 }
 
 // 🔥 IDEA 73: AMBIENT MODE (For TV)
