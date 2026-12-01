@@ -102,7 +102,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-// 🔥 ADDED: Data class to hold actual video qualities from the manifest
 data class VideoQuality(
     val label: String,
     val width: Int,
@@ -112,7 +111,6 @@ data class VideoQuality(
     val trackIndex: Int
 )
 
-// 🔥 ADDED: Data class for Watch Party Chat
 data class ChatMessage(
     val sender: String,
     val text: String,
@@ -129,8 +127,10 @@ fun PlayerScreen(
     subtitleUrl: String? = null,
     tvSessionCode: String? = null,
     yocId: String? = null,
-    partyCode: String? = null,  // 🔥 ADDED
-    isHost: Boolean = false,    // 🔥 ADDED
+    partyCode: String? = null,
+    isHost: Boolean = false,
+    movieId: String? = null,        // 🔥 ADDED FOR HISTORY
+    profileName: String? = null,    // 🔥 ADDED FOR HISTORY
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -166,9 +166,7 @@ fun PlayerScreen(
     var showSleepMenu by remember { mutableStateOf(false) }
     var sleepTimerMillis by remember { mutableLongStateOf(0L) }
     
-    // 🔥 IDEA 31: SMART PAUSE (EYE TRACKING TOGGLE)
     var smartPauseEnabled by remember { mutableStateOf(false) }
-
     var isAudioOnly by remember { mutableStateOf(false) }
 
     var hasError by remember { mutableStateOf(false) }
@@ -179,20 +177,13 @@ fun PlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
 
     var dataUsedMb by remember { mutableDoubleStateOf(0.0) }
-
-    // 🔥 IDEA 90: BATTERY SAVER
     val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     var batteryLevel by remember { mutableIntStateOf(batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)) }
 
     val trackSelector = remember { DefaultTrackSelector(context) }
     var currentQuality by remember { mutableStateOf("Auto") }
-    
-    // 🔥 ADDED: State to hold the dynamically fetched qualities
     var availableQualities by remember { mutableStateOf<List<VideoQuality>>(emptyList()) }
-
-    // 🔥 ADDED: State to hold the current Yocinema Token
     val tokenState = remember { mutableStateOf<String?>(null) }
-
     val focusRequester = remember { FocusRequester() }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -204,7 +195,6 @@ fun PlayerScreen(
     var gestureValue by remember { mutableFloatStateOf(0f) } 
     var seekPreviewTime by remember { mutableLongStateOf(0L) }
 
-    // 🔥 CHAT STATE
     var showChat by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
@@ -219,12 +209,10 @@ fun PlayerScreen(
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
 
-        // 🔥 ADDED: ResolvingDataSource to inject token into EVERY HLS segment request
         val resolvingDataSourceFactory = ResolvingDataSource.Factory(dataSourceFactory) { dataSpec ->
             var finalUri = dataSpec.uri
             val uriString = finalUri.toString()
             
-            // Only append token if it's a Yocinema proxy URL and the token isn't already there
             if (uriString.contains("muno-yoc-proxy") && !uriString.contains("streamToken=")) {
                 val token = tokenState.value
                 if (!token.isNullOrEmpty()) {
@@ -262,7 +250,32 @@ fun PlayerScreen(
             .build()
     }
 
-    // 🔥 IDEA 90: MONITOR BATTERY & FORCE LOW QUALITY
+    // 🔥 ADDED: SAVE WATCH HISTORY EVERY 10 SECONDS
+    LaunchedEffect(movieId, profileName, exoPlayer) {
+        if (!movieId.isNullOrEmpty() && profileName != null) {
+            while (true) {
+                if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_READY) {
+                    val currentPos = exoPlayer.currentPosition
+                    val dur = exoPlayer.duration
+                    if (dur > 0 && currentPos > 0) {
+                        val uid = FirebaseAuth.getInstance().currentUser?.uid
+                        if (uid != null) {
+                            db.collection("users").document(uid).collection("history").document(movieId).set(
+                                mapOf(
+                                    "progress" to currentPos,
+                                    "duration" to dur,
+                                    "profile" to profileName,
+                                    "timestamp" to System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+                delay(10000) // Save every 10 seconds
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             batteryLevel = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -270,17 +283,14 @@ fun PlayerScreen(
                 currentQuality = "144p"
                 trackSelector.parameters = trackSelector.buildUponParameters()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .setMaxVideoSize(640, 360) // Force 360p/144p limit
+                    .setMaxVideoSize(640, 360)
                     .setMaxVideoBitrate(500000)
                     .build()
             }
-            delay(60000) // Check every minute
+            delay(60000)
         }
     }
 
-    // 🔥 WATCH PARTY SYNC ENGINE
-    
-    // 1. Host Broadcasts state to Firestore
     LaunchedEffect(partyCode, isHost, exoPlayer) {
         if (partyCode != null && isHost) {
             while (true) {
@@ -293,12 +303,11 @@ fun PlayerScreen(
                         )
                     )
                 }
-                delay(3000) // Broadcast every 3 seconds
+                delay(3000)
             }
         }
     }
 
-    // 2. Guest Listens and Syncs
     LaunchedEffect(partyCode, isHost, exoPlayer) {
         if (partyCode != null && !isHost) {
             db.collection("watch_parties").document(partyCode).addSnapshotListener { snapshot, error ->
@@ -306,11 +315,9 @@ fun PlayerScreen(
                     val hostIsPlaying = snapshot.getBoolean("isPlaying") ?: false
                     val hostPosition = snapshot.getLong("position") ?: 0L
                     
-                    // Sync Play/Pause
                     if (hostIsPlaying && !exoPlayer.isPlaying) exoPlayer.play()
                     if (!hostIsPlaying && exoPlayer.isPlaying) exoPlayer.pause()
                     
-                    // Sync Seek (Only if we are more than 2 seconds out of sync)
                     val difference = kotlin.math.abs(exoPlayer.currentPosition - hostPosition)
                     if (difference > 2000) {
                         exoPlayer.seekTo(hostPosition)
@@ -320,7 +327,6 @@ fun PlayerScreen(
         }
     }
 
-    // 🔥 CHAT LISTENER
     LaunchedEffect(partyCode) {
         if (partyCode != null) {
             db.collection("watch_parties").document(partyCode).collection("messages")
@@ -339,20 +345,16 @@ fun PlayerScreen(
         }
     }
 
-    // 🔥 ADDED: Fetch token, rewrite URLs, and prepare the player
     LaunchedEffect(videoUrl, episodes, yocId) {
         val isSeries = episodes.isNotEmpty() || videoUrl.contains("/episodes/")
         
-        // 1. Fetch fresh token if we have a yocId
         if (!yocId.isNullOrEmpty()) {
             tokenState.value = fetchFreshYocToken(yocId)
         }
         
-        // 2. Rewrite URLs with proxy and token
         val finalVideoUrl = proxyYocUrl(videoUrl, tokenState.value, isSeries)
         val finalEpisodes = episodes.map { ep -> ep.copy(url = proxyYocUrl(ep.url, tokenState.value, true)) }
         
-        // 🔥 FIX 1: Block YouTube links to prevent app crash
         if (finalVideoUrl.contains("youtube.com") || finalVideoUrl.contains("youtu.be")) {
             hasError = true
             errorMessage = "YouTube links are not supported. This channel requires a direct stream (.m3u8 or .mpd)."
@@ -361,7 +363,6 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
 
-        // 🔥 FIX: Block DRM streams
         if (finalVideoUrl.contains("cenc.mpd") || finalVideoUrl.contains("/dash/enc/")) {
             hasError = true
             errorMessage = "This channel uses DRM encryption and cannot be played."
@@ -370,7 +371,6 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
         
-        // 3. Set Media Items and Prepare
         if (finalEpisodes.isNotEmpty()) {
             val mediaItems = finalEpisodes.map { ep ->
                 val mediaMetadata = androidx.media3.common.MediaMetadata.Builder().setTitle("${ep.season} ${ep.episode}").build()
@@ -380,7 +380,6 @@ fun PlayerScreen(
         } else {
             val mediaItemBuilder = MediaItem.Builder().setUri(finalVideoUrl)
             
-            // 🔥 FIX 2: Explicitly set MIME types for M3U8, MPD, and MP4 to prevent crashes
             if (finalVideoUrl.contains(".m3u8", ignoreCase = true)) {
                 mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
                 val liveConfig = MediaItem.LiveConfiguration.Builder()
@@ -406,7 +405,6 @@ fun PlayerScreen(
             exoPlayer.playWhenReady = false
         }
         
-        // 🔥 FIX 3: Catch any fatal error during preparation
         try {
             exoPlayer.prepare()
         } catch (e: Exception) {
@@ -417,7 +415,6 @@ fun PlayerScreen(
         }
     }
 
-    // 🔥 FEATURE: Auto-Resume on Network Switch
     DisposableEffect(Unit) {
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -439,7 +436,6 @@ fun PlayerScreen(
         onDispose { connectivityManager.unregisterNetworkCallback(networkCallback) }
     }
 
-    // 🔥 FEATURE: Fetch Channels for Switcher
     LaunchedEffect(showChannelSwitcher) {
         if (showChannelSwitcher) {
             db.collection("homeland_tv").orderBy("name", Query.Direction.ASCENDING).get().addOnSuccessListener { snap ->
@@ -510,7 +506,6 @@ fun PlayerScreen(
                 }
             }
             
-            // 🔥 ADDED: Read actual manifest qualities dynamically
             override fun onTracksChanged(tracks: Tracks) {
                 super.onTracksChanged(tracks)
                 val videoQualities = mutableListOf<VideoQuality>()
@@ -535,7 +530,6 @@ fun PlayerScreen(
                         }
                     }
                 }
-                // Group by height to avoid duplicates, keep highest bitrate for that resolution, sort highest to lowest
                 availableQualities = videoQualities
                     .groupBy { it.height }
                     .map { (_, qualities) -> qualities.maxByOrNull { it.bitrate }!! }
@@ -585,7 +579,6 @@ fun PlayerScreen(
         }
     }
     
-    // 🔥 IDEA 34: SLEEP TIMER FADE OUT
     LaunchedEffect(sleepTimerMillis) {
         if (sleepTimerMillis > 0) {
             delay(1000)
@@ -596,7 +589,7 @@ fun PlayerScreen(
             }
             if (sleepTimerMillis <= 0) {
                 exoPlayer.pause()
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0) // Restore volume
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0) 
             }
         }
     }
@@ -612,11 +605,30 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose { 
+            // 🔥 SAVE HISTORY ON CLOSE
+            if (!movieId.isNullOrEmpty() && profileName != null) {
+                val currentPos = exoPlayer.currentPosition
+                val dur = exoPlayer.duration
+                if (dur > 0 && currentPos > 0) {
+                    val uid = FirebaseAuth.getInstance().currentUser?.uid
+                    if (uid != null) {
+                        db.collection("users").document(uid).collection("history").document(movieId).set(
+                            mapOf(
+                                "progress" to currentPos,
+                                "duration" to dur,
+                                "profile" to profileName,
+                                "timestamp" to System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            }
             exoPlayer.release()
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
 
+    // --- THE REST OF YOUR UI CODE REMAINS EXACTLY THE SAME ---
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -779,7 +791,6 @@ fun PlayerScreen(
             Text(text = String.format("%.2f MB", dataUsedMb), color = Color(0xFF10B981), fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
 
-        // 🔥 WATCH PARTY BADGE
         if (partyCode != null) {
             Box(
                 modifier = Modifier
@@ -878,14 +889,12 @@ fun PlayerScreen(
                         
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { isLocked = true; showControls = false }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Lock, "Lock", tint = Color.White, modifier = Modifier.size(22.dp)) }
 
-                        // 🔥 CHAT BUTTON
                         if (partyCode != null) {
                             Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (showChat) Color(0xFF3B82F6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (showChat) Color(0xFF3B82F6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { showChat = !showChat }, contentAlignment = Alignment.Center) { 
                                 Icon(Icons.Default.Chat, "Chat", tint = if (showChat) Color(0xFF3B82F6) else Color.White, modifier = Modifier.size(22.dp)) 
                             }
                         }
 
-                        // 🔥 IDEA 31: SMART PAUSE TOGGLE
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (smartPauseEnabled) Color(0xFF8B5CF6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { smartPauseEnabled = !smartPauseEnabled }, contentAlignment = Alignment.Center) { 
                             Icon(Icons.Default.Visibility, "Smart Pause", tint = if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(22.dp)) 
                         }
@@ -981,7 +990,6 @@ fun PlayerScreen(
             }
         }
 
-        // 🔥 CHAT OVERLAY
         if (showChat && partyCode != null && !isLocked) {
             Box(
                 modifier = Modifier
@@ -1022,7 +1030,6 @@ fun PlayerScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         
-                        // 🔥 IDEA 28: VIRTUAL GIFTING
                         IconButton(onClick = { db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to "🌹 Sent a Rose!", "timestamp" to System.currentTimeMillis())) }) { Text("🌹", fontSize = 20.sp) }
                         IconButton(onClick = { db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to "🍿 Sent Popcorn!", "timestamp" to System.currentTimeMillis())) }) { Text("🍿", fontSize = 20.sp) }
                         
@@ -1089,8 +1096,6 @@ fun PlayerScreen(
                     items(tvChannels) { channel ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.05f)).clickable {
-                                
-                                // 🔥 FIX: Block YouTube links in channel switcher
                                 if (channel.streamUrl.contains("youtube.com") || channel.streamUrl.contains("youtu.be")) {
                                     hasError = true
                                     errorMessage = "YouTube links are not supported by the built-in player."
@@ -1109,7 +1114,6 @@ fun PlayerScreen(
                                 
                                 val mediaItemBuilder = MediaItem.Builder().setUri(channel.streamUrl)
                                 
-                                // 🔥 FIX: Explicit MIME Types for switcher
                                 if (channel.streamUrl.contains(".m3u8", ignoreCase = true)) {
                                     mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
                                     mediaItemBuilder.setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(5000).setMaxPlaybackSpeed(1.1f).setMinPlaybackSpeed(0.9f).build())
@@ -1119,7 +1123,6 @@ fun PlayerScreen(
                                     mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MP4)
                                 }
                                 
-                                // 🔥 FIX: Catch errors during prepare
                                 try {
                                     exoPlayer.setMediaItem(mediaItemBuilder.build())
                                     exoPlayer.prepare()
@@ -1154,8 +1157,6 @@ fun formatTime(millis: Long): String {
     val seconds = totalSeconds % 60
     return if (hours > 0) String.format("%02d:%02d:%02d", hours, minutes, seconds) else String.format("%02d:%02d", minutes, seconds)
 }
-
-// 🔥 ADDED: YOCINEMA HELPER FUNCTIONS
 
 suspend fun fetchFreshYocToken(yocId: String): String? = withContext(Dispatchers.IO) {
     try {
