@@ -19,11 +19,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -77,7 +80,7 @@ data class AdminUser(
     val email: String = "",
     val homelandVipExpiry: Long = 0L,
     val isBanned: Boolean = false,
-    val activeDevices: Map<String, Long>? = null // 🔥 IDEA 66: DEVICE FINGERPRINTING
+    val activeDevices: Map<String, Long>? = null
 )
 
 data class VipPlan(
@@ -94,6 +97,26 @@ data class PaymentRequest(
     val planName: String = "",
     val price: String = "",
     val days: Int = 0,
+    val timestamp: Long = 0L
+)
+
+// 🔥 NEW DATA CLASSES FOR MERCH
+data class MerchItem(
+    val id: String = "",
+    val name: String = "",
+    val priceUgx: String = "",
+    val imageUrl: String = "",
+    val inStock: Boolean = true
+)
+
+data class MerchOrder(
+    val id: String = "",
+    val userEmail: String = "",
+    val itemName: String = "",
+    val priceUgx: String = "",
+    val phone: String = "",
+    val address: String = "",
+    val status: String = "pending",
     val timestamp: Long = 0L
 )
 
@@ -187,6 +210,15 @@ fun AdminScreen(onBack: () -> Unit) {
 
     var existingMovies by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var existingTv by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
+
+    // 🔥 MERCH STATE
+    var existingMerch by remember { mutableStateOf<List<MerchItem>>(emptyList()) }
+    var merchOrders by remember { mutableStateOf<List<MerchOrder>>(emptyList()) }
+    var newMerchName by remember { mutableStateOf("") }
+    var newMerchPrice by remember { mutableStateOf("") }
+    var newMerchImage by remember { mutableStateOf("") }
+    var newMerchInStock by remember { mutableStateOf(true) }
+    var editingMerchId by remember { mutableStateOf<String?>(null) }
 
     // ═══════════════════════════════════════════════════════════════════
     // 🔥 MOVIES — Batch Importer (100 per tap)
@@ -689,7 +721,7 @@ fun AdminScreen(onBack: () -> Unit) {
                                     email = doc.getString("email") ?: "Unknown",
                                     homelandVipExpiry = doc.getLong("homelandVipExpiry") ?: 0L,
                                     isBanned = doc.getBoolean("isBanned") ?: false,
-                                    activeDevices = devices // 🔥 IDEA 66
+                                    activeDevices = devices
                                 )
                             }
                         }
@@ -754,6 +786,42 @@ fun AdminScreen(onBack: () -> Unit) {
                         }
                 )
             }
+            // 🔥 NEW MERCH TAB LISTENERS
+            7 -> {
+                regs.add(
+                    db.collection("homeland_merch").addSnapshotListener { snap, _ ->
+                        if (snap != null) {
+                            existingMerch = snap.documents.map { doc ->
+                                MerchItem(
+                                    id = doc.id,
+                                    name = doc.getString("name") ?: "",
+                                    priceUgx = doc.getString("priceUgx") ?: "",
+                                    imageUrl = doc.getString("imageUrl") ?: "",
+                                    inStock = doc.getBoolean("inStock") ?: true
+                                )
+                            }
+                        }
+                    }
+                )
+                regs.add(
+                    db.collection("merch_orders").orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING).addSnapshotListener { snap, _ ->
+                        if (snap != null) {
+                            merchOrders = snap.documents.map { doc ->
+                                MerchOrder(
+                                    id = doc.id,
+                                    userEmail = doc.getString("userEmail") ?: "",
+                                    itemName = doc.getString("itemName") ?: "",
+                                    priceUgx = doc.getString("priceUgx") ?: "",
+                                    phone = doc.getString("phone") ?: "",
+                                    address = doc.getString("address") ?: "",
+                                    status = doc.getString("status") ?: "pending",
+                                    timestamp = doc.getLong("timestamp") ?: 0L
+                                )
+                            }
+                        }
+                    }
+                )
+            }
         }
 
         onDispose {
@@ -783,6 +851,8 @@ fun AdminScreen(onBack: () -> Unit) {
                     Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("TV Live") })
                     Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("VIP") })
                     Tab(selected = selectedTab == 6, onClick = { selectedTab = 6 }, text = { Text("Payments") })
+                    // 🔥 NEW TAB
+                    Tab(selected = selectedTab == 7, onClick = { selectedTab = 7 }, text = { Text("Merch") })
                     Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Theme") })
                     Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("Push") })
                     Tab(selected = selectedTab == 5, onClick = { selectedTab = 5 }, text = { Text("Socials") })
@@ -1318,7 +1388,6 @@ fun AdminScreen(onBack: () -> Unit) {
                             modifier = Modifier.fillMaxWidth().padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 🔥 NEW: Display the TV Logo
                             PosterImage(
                                 posterData = tv.logo,
                                 contentDescription = tv.name,
@@ -1508,7 +1577,6 @@ fun AdminScreen(onBack: () -> Unit) {
                                                 fontWeight = FontWeight.Bold
                                             )
                                             
-                                            // 🔥 IDEA 66: DEVICE FINGERPRINTING
                                             if (user.activeDevices != null && user.activeDevices.isNotEmpty()) {
                                                 Text("Devices: ${user.activeDevices.size} active", color = Color.Gray, fontSize = 10.sp)
                                             }
@@ -1640,6 +1708,156 @@ fun AdminScreen(onBack: () -> Unit) {
                                         }
                                     }
                                     HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (selectedTab == 7) {
+                // 🔥 NEW MERCH TAB UI 🔥
+
+                // 1. ADD MERCH FORM
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, Color(0xFFFCDC04).copy(alpha = 0.5f))
+                    ) {
+                        Column(modifier = Modifier.padding(20.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.ShoppingBag, contentDescription = "Merch", tint = Color(0xFFFCDC04))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (editingMerchId != null) "EDIT MERCH ITEM" else "ADD NEW MERCH", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            OutlinedTextField(value = newMerchName, onValueChange = { newMerchName = it }, label = { Text("Item Name (e.g. Homeland T-Shirt)") }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), shape = RoundedCornerShape(12.dp), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Color(0xFFE50914), unfocusedBorderColor = Color.DarkGray, focusedContainerColor = Color.Black.copy(alpha = 0.2f), unfocusedContainerColor = Color.Black.copy(alpha = 0.2f)))
+
+                            OutlinedTextField(value = newMerchPrice, onValueChange = { newMerchPrice = it }, label = { Text("Price in UGX (e.g. 25,000)") }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), shape = RoundedCornerShape(12.dp), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Color(0xFFE50914), unfocusedBorderColor = Color.DarkGray, focusedContainerColor = Color.Black.copy(alpha = 0.2f), unfocusedContainerColor = Color.Black.copy(alpha = 0.2f)))
+
+                            OutlinedTextField(value = newMerchImage, onValueChange = { newMerchImage = it }, label = { Text("Image URL (Optional)") }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), shape = RoundedCornerShape(12.dp), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Color(0xFFE50914), unfocusedBorderColor = Color.DarkGray, focusedContainerColor = Color.Black.copy(alpha = 0.2f), unfocusedContainerColor = Color.Black.copy(alpha = 0.2f)))
+
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                Text("Item is In Stock", color = Color.White, modifier = Modifier.weight(1f))
+                                Switch(checked = newMerchInStock, onCheckedChange = { newMerchInStock = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF10B981)))
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            Button(
+                                onClick = {
+                                    if (newMerchName.isBlank() || newMerchPrice.isBlank()) {
+                                        statusMessage = "Please fill in Name and Price."
+                                        return@Button
+                                    }
+                                    val merchMap = hashMapOf(
+                                        "name" to newMerchName,
+                                        "priceUgx" to newMerchPrice,
+                                        "imageUrl" to newMerchImage,
+                                        "inStock" to newMerchInStock
+                                    )
+                                    if (editingMerchId != null) {
+                                        db.collection("homeland_merch").document(editingMerchId!!).set(merchMap)
+                                            .addOnSuccessListener { statusMessage = "Merch updated!"; editingMerchId = null; newMerchName = ""; newMerchPrice = ""; newMerchImage = ""; newMerchInStock = true }
+                                    } else {
+                                        db.collection("homeland_merch").add(merchMap)
+                                            .addOnSuccessListener { statusMessage = "Merch added!"; newMerchName = ""; newMerchPrice = ""; newMerchImage = ""; newMerchInStock = true }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(52.dp).shadow(12.dp, RoundedCornerShape(12.dp), spotColor = Color(0xFFFCDC04), ambientColor = Color(0xFFFCDC04)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFCDC04)),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(if (editingMerchId != null) "Update Item" else "Publish to Store", color = Color.Black, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // 2. MANAGE EXISTING MERCH
+                item {
+                    Text("Manage Store Items (${existingMerch.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+                items(existingMerch) { item ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            PosterImage(posterData = item.imageUrl, contentDescription = item.name, modifier = Modifier.size(50.dp).clip(RoundedCornerShape(8.dp)))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("UGX ${item.priceUgx}", color = Color(0xFFFCDC04), fontSize = 12.sp)
+                            }
+                            // Stock Toggle
+                            Text("In Stock", color = Color.Gray, fontSize = 10.sp, modifier = Modifier.padding(end = 4.dp))
+                            Switch(
+                                checked = item.inStock,
+                                onCheckedChange = { isChecked ->
+                                    db.collection("homeland_merch").document(item.id).update("inStock", isChecked)
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF10B981)),
+                                modifier = Modifier.scale(0.7f)
+                            )
+                            IconButton(onClick = {
+                                editingMerchId = item.id
+                                newMerchName = item.name
+                                newMerchPrice = item.priceUgx
+                                newMerchImage = item.imageUrl
+                                newMerchInStock = item.inStock
+                            }) { Icon(Icons.Default.Edit, "Edit", tint = Color.Yellow) }
+                            IconButton(onClick = { db.collection("homeland_merch").document(item.id).delete() }) {
+                                Icon(Icons.Default.Delete, "Delete", tint = Color.Red)
+                            }
+                        }
+                    }
+                }
+
+                // 3. VIEW ORDERS
+                item {
+                    Text("Merch Orders (${merchOrders.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(top = 16.dp))
+                }
+                if (merchOrders.isEmpty()) {
+                    item { Text("No orders yet.", color = Color.Gray) }
+                } else {
+                    items(merchOrders) { order ->
+                        val dateStr = SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date(order.timestamp))
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = if (order.status == "delivered") Color(0xFF1E1E1E) else Color(0xFF15171E).copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, if (order.status == "delivered") Color.Gray.copy(alpha = 0.3f) else Color(0xFF10B981).copy(alpha = 0.5f))
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(order.itemName, color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text("UGX ${order.priceUgx}", color = Color(0xFFFCDC04), fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("Buyer: ${order.userEmail}", color = Color.Gray, fontSize = 12.sp)
+                                Text("Phone: ${order.phone}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("Address: ${order.address}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Date: $dateStr", color = Color.DarkGray, fontSize = 10.sp)
+                                
+                                Spacer(modifier = Modifier.height(12.dp))
+                                if (order.status == "pending") {
+                                    Button(
+                                        onClick = {
+                                            db.collection("merch_orders").document(order.id).update("status", "delivered")
+                                                .addOnSuccessListener { statusMessage = "Order marked as delivered!" }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.LocalShipping, "Delivered")
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Mark as Delivered")
+                                    }
+                                } else {
+                                    Text("STATUS: DELIVERED ✓", color = Color(0xFF10B981), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -1860,7 +2078,6 @@ fun AdminScreen(onBack: () -> Unit) {
 }
 
 // 🔥 YOCINEMA SYNC NETWORK LOGIC
-
 suspend fun executeYocSync(context: Context, apiKey: String, db: FirebaseFirestore, onProgress: (String) -> Unit): Pair<Int, Int> = withContext(Dispatchers.IO) {
 
     onProgress("Checking database...")
