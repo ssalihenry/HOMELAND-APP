@@ -298,6 +298,12 @@ class MainActivity : ComponentActivity(), ImageLoaderFactory {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 🛡️ TAMPER DETECTION
+if (SecurityCheck.isCompromised(this)) {
+    android.widget.Toast.makeText(this, "Security Alert: Modified app or Emulator detected. Closing.", android.widget.Toast.LENGTH_LONG).show()
+    finish() // Instantly closes the app
+    return
+}
         handleIntent(intent)
         try { FirebaseFirestore.getInstance().firestoreSettings = FirebaseFirestoreSettings.Builder().setPersistenceEnabled(true).setCacheSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED).build() } catch (e: Exception) {}
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -716,6 +722,9 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     var showPremiumName by remember { mutableStateOf(false) } 
     var showStrangerMatch by remember { mutableStateOf(false) }
     
+    // 🔥 ADDED DEVICE MANAGER STATE HERE
+    var showDeviceManager by remember { mutableStateOf(false) }
+    
     val context = LocalContext.current; var showAdminPanel by remember { mutableStateOf(false) }; var showDownloads by remember { mutableStateOf(false) }; var showLanguageDialog by remember { mutableStateOf(false) }; var showTvRemoteDialog by remember { mutableStateOf(false) }; var couponCode by remember { mutableStateOf("") }; val isVip = userVipExpiry > System.currentTimeMillis(); var showPaymentDialog by remember { mutableStateOf(false) }
     var autoDownloadUsb by remember { mutableStateOf(context.getSharedPreferences("homeland_prefs", Context.MODE_PRIVATE).getBoolean("auto_usb_download", false)) }
     var socialLinks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -728,7 +737,10 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     LaunchedEffect(profileName) { val uid = auth.currentUser?.uid ?: return@LaunchedEffect; val db = FirebaseFirestore.getInstance(); db.collection("users").document(uid).collection("history").whereEqualTo("profile", profileName).get().addOnSuccessListener { snap -> val historyMap = snap.documents.associate { val prog = it.getLong("progress") ?: 0L; val dur = it.getLong("duration") ?: 1L; it.id to (prog.toFloat() / dur.toFloat()) }; db.collection("homeland_movies").limit(20).get().addOnSuccessListener { moviesSnap -> profileHistory = moviesSnap.documents.mapNotNull { val episodes = (it.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(season = ep["season"] as? String ?: "", episode = ep["episode"] as? String ?: "", url = ep["url"] as? String ?: "", subtitleUrl = ep["subtitleUrl"] as? String ?: "") } ?: emptyList(); val m = Movie(id = it.id, title = it.getString("title") ?: "", poster = it.getString("poster") ?: "", videoUrl = it.getString("videoUrl") ?: "", isVip = it.getBoolean("isVip") ?: false, episodes = episodes, yocId = it.getString("yocId") ?: ""); val progress = historyMap[m.id]; if (progress != null) Pair(m, progress) else null } } } }
 
     if (showPaymentDialog) PaymentDialog(userEmail = auth.currentUser?.email ?: "Unknown", onDismiss = { showPaymentDialog = false })
-    if (showAdminPanel) AdminScreen(onBack = { showAdminPanel = false }) 
+    
+    // 🔥 ADDED DEVICE MANAGER NAVIGATION HERE
+    if (showDeviceManager) DeviceManagerScreen(theme = theme, onBack = { showDeviceManager = false })
+    else if (showAdminPanel) AdminScreen(onBack = { showAdminPanel = false }) 
     else if (showDownloads) DownloadsScreen(theme = theme, onBack = { showDownloads = false }, onPlay = onPlay) 
     else if (showMerch) MerchStoreScreen(theme = theme, onBack = { showMerch = false })
     else {
@@ -750,6 +762,10 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
                 Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)), shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))) {
                     Column {
                         SettingsRow(icon = Icons.Default.Lock, title = if (savedPin != null) "App Lock (Enabled)" else "Setup App Lock", onClick = { showPinDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        
+                        // 🔥 ADDED DEVICE MANAGER BUTTON HERE
+                        SettingsRow(icon = Icons.Default.Devices, title = "Manage Active Devices", onClick = { showDeviceManager = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        
                         if (!isTv) { SettingsRow(icon = Icons.Default.SettingsRemote, title = "TV Remote Control", onClick = { showTvRemoteDialog = true }, iconTint = theme.primary, titleColor = theme.primary); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (isTv && tvSessionCode != null) { Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Cast, "TV Code", tint = Color(0xFF10B981), modifier = Modifier.size(22.dp)); Spacer(Modifier.width(16.dp)); Column(modifier = Modifier.weight(1f)) { Text("Your TV Control Code", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium); Text("Open the app on your phone to control this TV", color = Color.Gray, fontSize = 11.sp) }; Text(tvSessionCode.replaceFirst("(\\d{3})(\\d{3})".toRegex(), "$1 $2"), color = Color(0xFF10B981), fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp) }; HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         SettingsRow(icon = Icons.Default.Language, title = "${translate("lang", appLanguage)}: $appLanguage", onClick = { showLanguageDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
