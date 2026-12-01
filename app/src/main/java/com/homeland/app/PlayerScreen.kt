@@ -82,6 +82,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
@@ -106,6 +107,13 @@ data class VideoQuality(
     val bitrate: Int,
     val trackGroup: TrackGroup,
     val trackIndex: Int
+)
+
+// 🔥 ADDED: Data class for Watch Party Chat
+data class ChatMessage(
+    val sender: String,
+    val text: String,
+    val timestamp: Long
 )
 
 @OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
@@ -185,6 +193,12 @@ fun PlayerScreen(
     var gestureType by remember { mutableStateOf("") } 
     var gestureValue by remember { mutableFloatStateOf(0f) } 
     var seekPreviewTime by remember { mutableLongStateOf(0L) }
+
+    // 🔥 CHAT STATE
+    var showChat by remember { mutableStateOf(false) }
+    var chatInput by remember { mutableStateOf("") }
+    var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    val currentUserName = FirebaseAuth.getInstance().currentUser?.email?.split("@")?.getOrNull(0) ?: "Guest"
 
     val exoPlayer = remember {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
@@ -277,6 +291,25 @@ fun PlayerScreen(
                     }
                 }
             }
+        }
+    }
+
+    // 🔥 CHAT LISTENER
+    LaunchedEffect(partyCode) {
+        if (partyCode != null) {
+            db.collection("watch_parties").document(partyCode).collection("messages")
+                .orderBy("timestamp", Query.Direction.ASCENDING)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        chatMessages = snapshot.documents.map { doc ->
+                            ChatMessage(
+                                sender = doc.getString("sender") ?: "Guest",
+                                text = doc.getString("text") ?: "",
+                                timestamp = doc.getLong("timestamp") ?: 0L
+                            )
+                        }
+                    }
+                }
         }
     }
 
@@ -811,6 +844,13 @@ fun PlayerScreen(
                         
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { isLocked = true; showControls = false }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Lock, "Lock", tint = Color.White, modifier = Modifier.size(22.dp)) }
 
+                        // 🔥 CHAT BUTTON
+                        if (partyCode != null) {
+                            Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (showChat) Color(0xFF3B82F6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (showChat) Color(0xFF3B82F6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { showChat = !showChat }, contentAlignment = Alignment.Center) { 
+                                Icon(Icons.Default.Chat, "Chat", tint = if (showChat) Color(0xFF3B82F6) else Color.White, modifier = Modifier.size(22.dp)) 
+                            }
+                        }
+
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (isAudioOnly) Color(0xFFE50914).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (isAudioOnly) Color(0xFFE50914) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { isAudioOnly = !isAudioOnly }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Headphones, "Audio Only", tint = if (isAudioOnly) Color(0xFFE50914) else Color.White, modifier = Modifier.size(22.dp)) }
                         if (subtitleUrl != null && !isAudioOnly) {
                             Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (subtitlesEnabled) Color(0xFFE50914).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (subtitlesEnabled) Color(0xFFE50914) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { subtitlesEnabled = !subtitlesEnabled }, contentAlignment = Alignment.Center) { Icon(Icons.Default.ClosedCaption, "CC", tint = if (subtitlesEnabled) Color(0xFFE50914) else Color.White, modifier = Modifier.size(22.dp)) }
@@ -900,6 +940,57 @@ fun PlayerScreen(
                 val mins = sleepTimerMillis / 60000
                 val secs = (sleepTimerMillis % 60000) / 1000
                 Text(text = "Sleep in: %02d:%02d".format(mins, secs), color = Color(0xFFFCDC04), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // 🔥 CHAT OVERLAY
+        if (showChat && partyCode != null && !isLocked) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = 100.dp, end = 16.dp)
+                    .width(300.dp)
+                    .height(400.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxWidth().background(Color(0xFF3B82F6).copy(alpha = 0.3f)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Party Chat", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        IconButton(onClick = { showChat = false }, modifier = Modifier.size(24.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+                    }
+                    
+                    LazyColumn(modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        items(chatMessages) { msg ->
+                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = if (msg.sender == currentUserName) Arrangement.End else Arrangement.Start) {
+                                Column(horizontalAlignment = if (msg.sender == currentUserName) Alignment.End else Alignment.Start) {
+                                    Text(msg.sender, color = Color.Gray, fontSize = 10.sp, modifier = Modifier.padding(bottom = 2.dp))
+                                    Box(modifier = Modifier.background(if (msg.sender == currentUserName) Color(0xFF3B82F6) else Color(0xFF333333), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                        Text(msg.text, color = Color.White, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    
+                    Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = chatInput, 
+                            onValueChange = { chatInput = it }, 
+                            modifier = Modifier.weight(1f).height(45.dp), 
+                            placeholder = { Text("Type...", color = Color.Gray, fontSize = 12.sp) }, 
+                            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Color(0xFF3B82F6), unfocusedBorderColor = Color.Gray)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(onClick = {
+                            if (chatInput.isNotBlank()) {
+                                db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to chatInput, "timestamp" to System.currentTimeMillis()))
+                                chatInput = ""
+                            }
+                        }) { Icon(Icons.Default.Send, "Send", tint = Color(0xFF3B82F6)) }
+                    }
+                }
             }
         }
 
