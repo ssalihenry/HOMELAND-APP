@@ -828,6 +828,11 @@ fun RemoteTabButton(icon: ImageVector, label: String, onClick: () -> Unit, theme
 fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> Unit, onPlay: (Movie) -> Unit, onBack: () -> Unit) {
     val isLocked = movie.isVip && userVipExpiry < System.currentTimeMillis(); val isVipUser = userVipExpiry > System.currentTimeMillis(); val isSeries = movie.episodes.isNotEmpty(); var selectedEpisode by remember { mutableStateOf<Episode?>(null) }; val context = LocalContext.current
     var showDownloadDialog by remember { mutableStateOf(false) }; var downloadUrlToUse by remember { mutableStateOf("") }; var downloadTitleToUse by remember { mutableStateOf("") }
+    
+    // 🔥 NEW VARIABLES FOR WATCH PARTY
+    var showWatchPartyDialog by remember { mutableStateOf(false) }
+    var partyCodeInput by remember { mutableStateOf("") }
+
     if (showDownloadDialog) AlertDialog(onDismissRequest = { showDownloadDialog = false }, title = { Text("Download Options", color = Color.White) }, text = { Text("Where would you like to save this video?", color = Color.Gray) }, confirmButton = { Button(onClick = { downloadFile(context, downloadUrlToUse, "$downloadTitleToUse.mp4", saveToPublic = true); showDownloadDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)), shape = RoundedCornerShape(50)) { Text("Direct to Phone") } }, dismissButton = { Button(onClick = { downloadFile(context, downloadUrlToUse, "$downloadTitleToUse.mp4", saveToPublic = false); showDownloadDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray), shape = RoundedCornerShape(50)) { Text("In-App Download") } }, containerColor = Color(0xFF15171E))
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B0C10))) {
@@ -836,7 +841,22 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
             item { Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack, modifier = Modifier.background(Color.White.copy(alpha = 0.1f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.1f), CircleShape)) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }; Spacer(Modifier.width(12.dp)); Text("Details", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold) } }
             item { Spacer(modifier = Modifier.height(16.dp)); PosterImage(posterData = movie.poster, contentDescription = movie.title, modifier = Modifier.width(220.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(24.dp)).shadow(16.dp, RoundedCornerShape(24.dp), spotColor = Color.Black), contentScale = ContentScale.Crop); Spacer(modifier = Modifier.height(24.dp)) }
             item { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 24.dp)) { Text(movie.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center); Spacer(Modifier.height(8.dp)); Text("${movie.videoTag} • ${movie.year} • ${movie.category}", color = Color.LightGray, fontSize = 14.sp, textAlign = TextAlign.Center); if (movie.isAdult) { Spacer(Modifier.height(8.dp)); Box(modifier = Modifier.background(Color.Red.copy(alpha = 0.2f), RoundedCornerShape(8.dp)).border(1.dp, Color.Red, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text("🔞 18+ Restricted", color = Color.Red, fontSize = 14.sp, fontWeight = FontWeight.Bold) } }; Spacer(Modifier.height(24.dp)) } }
-            item { if (!isSeries) { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { Button(onClick = { vibrate(context, true); onPlay(movie) }, modifier = Modifier.weight(1f).height(56.dp).shadow(12.dp, RoundedCornerShape(50), spotColor = Color.White, ambientColor = Color.White), colors = ButtonDefaults.buttonColors(containerColor = Color.White), shape = RoundedCornerShape(50)) { Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(8.dp)); Text(if (isLocked) "Unlock VIP" else "Play Now", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold) }; Button(onClick = { if (isVipUser) { downloadUrlToUse = movie.videoUrl; downloadTitleToUse = movie.title; showDownloadDialog = true } else onShowVipModal() }, modifier = Modifier.height(56.dp).width(64.dp).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(50)), colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { Box(contentAlignment = Alignment.TopEnd) { Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.padding(top = 8.dp)); Box(modifier = Modifier.padding(4.dp).background(Color(0xFFE50914), RoundedCornerShape(4.dp)).padding(horizontal = 3.dp, vertical = 1.dp)) { Text("PRO", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Black) } } } } }; Spacer(Modifier.height(32.dp)) }
+            
+            item { 
+                if (!isSeries) { 
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { 
+                        Button(onClick = { vibrate(context, true); onPlay(movie) }, modifier = Modifier.weight(1f).height(56.dp).shadow(12.dp, RoundedCornerShape(50), spotColor = Color.White, ambientColor = Color.White), colors = ButtonDefaults.buttonColors(containerColor = Color.White), shape = RoundedCornerShape(50)) { Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(8.dp)); Text(if (isLocked) "Unlock VIP" else "Play Now", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold) }; 
+                        Button(onClick = { if (isVipUser) { downloadUrlToUse = movie.videoUrl; downloadTitleToUse = movie.title; showDownloadDialog = true } else onShowVipModal() }, modifier = Modifier.height(56.dp).width(64.dp).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(50)), colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { Box(contentAlignment = Alignment.TopEnd) { Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.padding(top = 8.dp)); Box(modifier = Modifier.padding(4.dp).background(Color(0xFFE50914), RoundedCornerShape(4.dp)).padding(horizontal = 3.dp, vertical = 1.dp)) { Text("PRO", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Black) } } } 
+                        
+                        // 🔥 WATCH PARTY BUTTON
+                        Button(onClick = { showWatchPartyDialog = true }, modifier = Modifier.height(56.dp).width(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { 
+                            Icon(Icons.Default.Group, "Watch Party", tint = Color.White) 
+                        }
+                    } 
+                }; 
+                Spacer(modifier = Modifier.height(32.dp)) 
+            }
+            
             if (isSeries) {
                 item { Text("Episodes", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) }
                 items(movie.episodes) { ep ->
@@ -847,6 +867,59 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
                 }
             }
         }
+    }
+
+    // 🔥 WATCH PARTY DIALOG
+    if (showWatchPartyDialog) {
+        AlertDialog(
+            onDismissRequest = { showWatchPartyDialog = false },
+            title = { Text("Watch Party", color = Color.White) },
+            text = {
+                Column {
+                    Text("Create a room to watch with friends, or enter a code to join them.", color = Color.Gray)
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = {
+                            val newCode = (100000..999999).random().toString()
+                            showWatchPartyDialog = false
+                            onPlay(movie.copy(partyCode = newCode, isHost = true))
+                        }, 
+                        modifier = Modifier.fillMaxWidth().height(50.dp), 
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Create New Party (Host)", fontWeight = FontWeight.Bold) }
+                    
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                    Spacer(modifier = Modifier.height(16.dp))
+                    
+                    OutlinedTextField(
+                        value = partyCodeInput, 
+                        onValueChange = { partyCodeInput = it }, 
+                        placeholder = { Text("Enter 6-digit code") }, 
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { 
+                        if (partyCodeInput.length == 6) {
+                            showWatchPartyDialog = false
+                            onPlay(movie.copy(partyCode = partyCodeInput, isHost = false))
+                        }
+                    }, 
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
+                    shape = RoundedCornerShape(50)
+                ) { Text("Join Party") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWatchPartyDialog = false }) { Text("Cancel", color = Color.Gray) }
+            },
+            containerColor = Color(0xFF15171E)
+        )
     }
 }
 
