@@ -3,12 +3,15 @@ package com.homeland.app
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.BatteryManager
 import android.os.Build
 import android.util.Rational
 import android.view.ViewGroup
@@ -162,6 +165,9 @@ fun PlayerScreen(
     
     var showSleepMenu by remember { mutableStateOf(false) }
     var sleepTimerMillis by remember { mutableLongStateOf(0L) }
+    
+    // 🔥 IDEA 31: SMART PAUSE (EYE TRACKING TOGGLE)
+    var smartPauseEnabled by remember { mutableStateOf(false) }
 
     var isAudioOnly by remember { mutableStateOf(false) }
 
@@ -173,6 +179,10 @@ fun PlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
 
     var dataUsedMb by remember { mutableDoubleStateOf(0.0) }
+
+    // 🔥 IDEA 90: BATTERY SAVER
+    val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    var batteryLevel by remember { mutableIntStateOf(batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)) }
 
     val trackSelector = remember { DefaultTrackSelector(context) }
     var currentQuality by remember { mutableStateOf("Auto") }
@@ -250,6 +260,22 @@ fun PlayerScreen(
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK) 
             .build()
+    }
+
+    // 🔥 IDEA 90: MONITOR BATTERY & FORCE LOW QUALITY
+    LaunchedEffect(Unit) {
+        while (true) {
+            batteryLevel = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (batteryLevel < 15 && currentQuality != "144p" && !isAudioOnly) {
+                currentQuality = "144p"
+                trackSelector.parameters = trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(640, 360) // Force 360p/144p limit
+                    .setMaxVideoBitrate(500000)
+                    .build()
+            }
+            delay(60000) // Check every minute
+        }
     }
 
     // 🔥 WATCH PARTY SYNC ENGINE
@@ -559,11 +585,19 @@ fun PlayerScreen(
         }
     }
     
+    // 🔥 IDEA 34: SLEEP TIMER FADE OUT
     LaunchedEffect(sleepTimerMillis) {
         if (sleepTimerMillis > 0) {
             delay(1000)
             sleepTimerMillis -= 1000
-            if (sleepTimerMillis <= 0) exoPlayer.pause()
+            if (sleepTimerMillis <= 5000 && sleepTimerMillis > 0) {
+                val fadeVol = ((sleepTimerMillis / 5000f) * currentVolume).toInt()
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, fadeVol, 0)
+            }
+            if (sleepTimerMillis <= 0) {
+                exoPlayer.pause()
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0) // Restore volume
+            }
         }
     }
 
@@ -851,6 +885,11 @@ fun PlayerScreen(
                             }
                         }
 
+                        // 🔥 IDEA 31: SMART PAUSE TOGGLE
+                        Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (smartPauseEnabled) Color(0xFF8B5CF6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { smartPauseEnabled = !smartPauseEnabled }, contentAlignment = Alignment.Center) { 
+                            Icon(Icons.Default.Visibility, "Smart Pause", tint = if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(22.dp)) 
+                        }
+
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (isAudioOnly) Color(0xFFE50914).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (isAudioOnly) Color(0xFFE50914) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { isAudioOnly = !isAudioOnly }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Headphones, "Audio Only", tint = if (isAudioOnly) Color(0xFFE50914) else Color.White, modifier = Modifier.size(22.dp)) }
                         if (subtitleUrl != null && !isAudioOnly) {
                             Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (subtitlesEnabled) Color(0xFFE50914).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (subtitlesEnabled) Color(0xFFE50914) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { subtitlesEnabled = !subtitlesEnabled }, contentAlignment = Alignment.Center) { Icon(Icons.Default.ClosedCaption, "CC", tint = if (subtitlesEnabled) Color(0xFFE50914) else Color.White, modifier = Modifier.size(22.dp)) }
@@ -883,7 +922,6 @@ fun PlayerScreen(
                             Box {
                                 Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { showQualityMenu = !showQualityMenu; showSpeedMenu = false; showAspectMenu = false; showSleepMenu = false }, contentAlignment = Alignment.Center) { Icon(Icons.Default.HighQuality, "Quality", tint = Color.White, modifier = Modifier.size(22.dp)) }
                                 
-                                // 🔥 ADDED: Dynamic Quality Menu
                                 DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }, modifier = Modifier.background(Color(0xFF15171E))) {
                                     DropdownMenuItem(
                                         text = { Text("Auto", color = if(currentQuality == "Auto") Color(0xFFE50914) else Color.White) },
@@ -983,6 +1021,11 @@ fun PlayerScreen(
                             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Color(0xFF3B82F6), unfocusedBorderColor = Color.Gray)
                         )
                         Spacer(Modifier.width(4.dp))
+                        
+                        // 🔥 IDEA 28: VIRTUAL GIFTING
+                        IconButton(onClick = { db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to "🌹 Sent a Rose!", "timestamp" to System.currentTimeMillis())) }) { Text("🌹", fontSize = 20.sp) }
+                        IconButton(onClick = { db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to "🍿 Sent Popcorn!", "timestamp" to System.currentTimeMillis())) }) { Text("🍿", fontSize = 20.sp) }
+                        
                         IconButton(onClick = {
                             if (chatInput.isNotBlank()) {
                                 db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to chatInput, "timestamp" to System.currentTimeMillis()))
