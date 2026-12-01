@@ -22,6 +22,9 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.BATTERY_STATS" />
+    
 <supports-screens
     android:largeScreens="true"
     android:normalScreens="true"
