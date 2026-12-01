@@ -117,7 +117,9 @@ fun PlayerScreen(
     startPosition: Long = 0L,
     subtitleUrl: String? = null,
     tvSessionCode: String? = null,
-    yocId: String? = null, // 🔥 ADDED: Needed to fetch the Yocinema token
+    yocId: String? = null,
+    partyCode: String? = null,  // 🔥 ADDED
+    isHost: Boolean = false,    // 🔥 ADDED
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -236,6 +238,48 @@ fun PlayerScreen(
             .build()
     }
 
+    // 🔥 WATCH PARTY SYNC ENGINE
+    
+    // 1. Host Broadcasts state to Firestore
+    LaunchedEffect(partyCode, isHost, exoPlayer) {
+        if (partyCode != null && isHost) {
+            while (true) {
+                if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                    db.collection("watch_parties").document(partyCode).set(
+                        mapOf(
+                            "isPlaying" to exoPlayer.isPlaying,
+                            "position" to exoPlayer.currentPosition,
+                            "timestamp" to System.currentTimeMillis()
+                        )
+                    )
+                }
+                delay(3000) // Broadcast every 3 seconds
+            }
+        }
+    }
+
+    // 2. Guest Listens and Syncs
+    LaunchedEffect(partyCode, isHost, exoPlayer) {
+        if (partyCode != null && !isHost) {
+            db.collection("watch_parties").document(partyCode).addSnapshotListener { snapshot, error ->
+                if (snapshot != null && snapshot.exists()) {
+                    val hostIsPlaying = snapshot.getBoolean("isPlaying") ?: false
+                    val hostPosition = snapshot.getLong("position") ?: 0L
+                    
+                    // Sync Play/Pause
+                    if (hostIsPlaying && !exoPlayer.isPlaying) exoPlayer.play()
+                    if (!hostIsPlaying && exoPlayer.isPlaying) exoPlayer.pause()
+                    
+                    // Sync Seek (Only if we are more than 2 seconds out of sync)
+                    val difference = kotlin.math.abs(exoPlayer.currentPosition - hostPosition)
+                    if (difference > 2000) {
+                        exoPlayer.seekTo(hostPosition)
+                    }
+                }
+            }
+        }
+    }
+
     // 🔥 ADDED: Fetch token, rewrite URLs, and prepare the player
     LaunchedEffect(videoUrl, episodes, yocId) {
         val isSeries = episodes.isNotEmpty() || videoUrl.contains("/episodes/")
@@ -258,14 +302,14 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
 
-// 🔥 Block DRM streams
-if (finalVideoUrl.contains("cenc.mpd") || finalVideoUrl.contains("/dash/enc/")) {
-    hasError = true
-    errorMessage = "This channel uses DRM encryption and cannot be played."
-    isBuffering = false
-    hasStartedPlaying = true
-    return@LaunchedEffect
-}
+        // 🔥 FIX: Block DRM streams
+        if (finalVideoUrl.contains("cenc.mpd") || finalVideoUrl.contains("/dash/enc/")) {
+            hasError = true
+            errorMessage = "This channel uses DRM encryption and cannot be played."
+            isBuffering = false
+            hasStartedPlaying = true
+            return@LaunchedEffect
+        }
         
         // 3. Set Media Items and Prepare
         if (finalEpisodes.isNotEmpty()) {
@@ -666,6 +710,30 @@ if (finalVideoUrl.contains("cenc.mpd") || finalVideoUrl.contains("/dash/enc/")) 
 
         Box(modifier = Modifier.align(Alignment.TopStart).padding(top = 20.dp, start = 20.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.4f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp)) {
             Text(text = String.format("%.2f MB", dataUsedMb), color = Color(0xFF10B981), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+
+        // 🔥 WATCH PARTY BADGE
+        if (partyCode != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 20.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isHost) Color(0xFF3B82F6).copy(alpha = 0.8f) else Color(0xFF10B981).copy(alpha = 0.8f))
+                    .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Group, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isHost) "Hosting Party: $partyCode" else "Joined Party: $partyCode",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         Box(modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 20.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.4f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 5.dp)) {
