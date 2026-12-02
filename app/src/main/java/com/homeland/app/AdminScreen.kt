@@ -40,7 +40,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.random.Random
 
-// 🔥 ADDED IMPORTS FOR YOCINEMA SYNC & BACKGROUND SCOPE & JSON IMPORT
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -67,7 +66,6 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import com.google.android.gms.tasks.Tasks
 
-// 🔥 GLOBAL BACKGROUND SYNC SCOPE & STATE
 val AppSyncScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 var globalIsSyncing by mutableStateOf(false)
 var globalSyncProgressMsg by mutableStateOf("")
@@ -100,7 +98,6 @@ data class PaymentRequest(
     val timestamp: Long = 0L
 )
 
-// 🔥 NEW DATA CLASSES FOR MERCH
 data class MerchItem(
     val id: String = "",
     val name: String = "",
@@ -133,17 +130,14 @@ fun AdminScreen(onBack: () -> Unit) {
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    // 🔥 YOCINEMA SYNC STATE
     var yocApiKey by remember { mutableStateOf(prefs.getString("yoc_api_key", "") ?: "") }
     var lastSyncTime by remember { mutableLongStateOf(prefs.getLong("yoc_last_sync", 0L)) }
 
-    // 🔥 MOVIES JSON IMPORT STATE
     var isImportingJson by remember { mutableStateOf(false) }
     var jsonImportProgress by remember { mutableStateOf("") }
     var lastJsonUri by remember { mutableStateOf<String?>(prefs.getString("last_json_uri", null)) }
     var pendingCount by remember { mutableIntStateOf(prefs.getInt("pending_count", 0)) }
 
-    // 🔥 TV JSON IMPORT STATE
     var isImportingTvJson by remember { mutableStateOf(false) }
     var tvJsonProgress by remember { mutableStateOf("") }
     var lastTvJsonUri by remember { mutableStateOf<String?>(prefs.getString("last_tv_json_uri", null)) }
@@ -152,7 +146,6 @@ fun AdminScreen(onBack: () -> Unit) {
     var editingMovieId by remember { mutableStateOf<String?>(null) }
     var editingTvId by remember { mutableStateOf<String?>(null) }
 
-    // Movie State
     var title by remember { mutableStateOf("") }
     var posterUrl by remember { mutableStateOf("") }
     var videoUrl by remember { mutableStateOf("") }
@@ -169,7 +162,6 @@ fun AdminScreen(onBack: () -> Unit) {
     var catExpanded by remember { mutableStateOf(false) }
     var vjExpanded by remember { mutableStateOf(false) }
 
-    // TV State
     var tvName by remember { mutableStateOf("") }
     var tvLogo by remember { mutableStateOf("") }
     var tvUrl by remember { mutableStateOf("") }
@@ -177,7 +169,6 @@ fun AdminScreen(onBack: () -> Unit) {
     var isVipTv by remember { mutableStateOf(false) }
     var isFeaturedTv by remember { mutableStateOf(false) }
 
-    // VIP & Theme & Push State
     var couponDays by remember { mutableStateOf("7") }
     var allUsers by remember { mutableStateOf<List<AdminUser>>(emptyList()) }
     var themeFontUrl by remember { mutableStateOf("") }
@@ -211,7 +202,6 @@ fun AdminScreen(onBack: () -> Unit) {
     var existingMovies by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var existingTv by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
 
-    // 🔥 MERCH STATE
     var existingMerch by remember { mutableStateOf<List<MerchItem>>(emptyList()) }
     var merchOrders by remember { mutableStateOf<List<MerchOrder>>(emptyList()) }
     var newMerchName by remember { mutableStateOf("") }
@@ -220,9 +210,22 @@ fun AdminScreen(onBack: () -> Unit) {
     var newMerchInStock by remember { mutableStateOf(true) }
     var editingMerchId by remember { mutableStateOf<String?>(null) }
 
-    // ═══════════════════════════════════════════════════════════════════
-    // 🔥 MOVIES — Batch Importer (100 per tap)
-    // ═══════════════════════════════════════════════════════════════════
+    val resetMovieForm: () -> Unit = {
+        editingMovieId = null
+        title = ""
+        posterUrl = ""
+        videoUrl = ""
+        subtitleUrl = ""
+        episodesList = emptyList()
+        isAdultMovie = false
+        isVipMovie = false
+        isFeaturedMovie = false
+        selectedType = "Movie"
+        year = "2026"
+        selectedCategory = categories[0]
+        selectedVj = vjList[0]
+    }
+
     val runBatchImport: (android.net.Uri) -> Unit = { uri ->
         isImportingJson = true
         jsonImportProgress = "Reading file..."
@@ -445,9 +448,6 @@ fun AdminScreen(onBack: () -> Unit) {
         }
     }
 
-    // ═══════════════════════════════════════════════════════════════════
-    // 🔥 TV CHANNELS — Batch Upsert (100 per tap)
-    // ═══════════════════════════════════════════════════════════════════
     val runBatchTvImport: (android.net.Uri, Boolean) -> Unit = { uri, resetPosition ->
         isImportingTvJson = true
         tvJsonProgress = if (resetPosition) "Reading file (fresh sync)..." else "Reading file (continuing)..."
@@ -543,7 +543,6 @@ fun AdminScreen(onBack: () -> Unit) {
                             .ifBlank { o.optString("src", "").trim() }
                         if (streamVal.isBlank()) { skipped++; continue }
 
-                        // 🔥 BLOCK DRM STREAMS (They cannot be played without license keys)
                         if (streamVal.contains("cenc.mpd") || streamVal.contains("/dash/enc/")) {
                             skipped++
                             continue
@@ -664,7 +663,6 @@ fun AdminScreen(onBack: () -> Unit) {
         }
     }
 
-    // 🔥 PERFORMANCE FIX: DisposableEffect cleans up listeners on tab switch (no leaks)
     DisposableEffect(selectedTab) {
         val regs = mutableListOf<ListenerRegistration>()
 
@@ -674,6 +672,14 @@ fun AdminScreen(onBack: () -> Unit) {
                     db.collection("homeland_movies").addSnapshotListener { snap, _ ->
                         if (snap != null) {
                             existingMovies = snap.documents.map { doc ->
+                                val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep ->
+                                    Episode(
+                                        season = ep["season"] as? String ?: "",
+                                        episode = ep["episode"] as? String ?: "",
+                                        url = ep["url"] as? String ?: "",
+                                        subtitleUrl = ep["subtitleUrl"] as? String ?: ""
+                                    )
+                                } ?: emptyList()
                                 Movie(
                                     id = doc.id,
                                     title = doc.getString("title") ?: "",
@@ -682,8 +688,12 @@ fun AdminScreen(onBack: () -> Unit) {
                                     category = doc.getString("category") ?: "",
                                     videoTag = doc.getString("videoTag") ?: "",
                                     year = doc.getString("year") ?: "",
+                                    type = doc.getString("type") ?: "Movie",
                                     isVip = doc.getBoolean("isVip") ?: false,
-                                    isAdult = doc.getBoolean("isAdult") ?: false
+                                    isFeatured = doc.getBoolean("isFeatured") ?: false,
+                                    subtitleUrl = doc.getString("subtitleUrl") ?: "",
+                                    isAdult = doc.getBoolean("isAdult") ?: false,
+                                    episodes = episodes
                                 )
                             }
                         }
@@ -786,7 +796,6 @@ fun AdminScreen(onBack: () -> Unit) {
                         }
                 )
             }
-            // 🔥 NEW MERCH TAB LISTENERS
             7 -> {
                 regs.add(
                     db.collection("homeland_merch").addSnapshotListener { snap, _ ->
@@ -851,7 +860,6 @@ fun AdminScreen(onBack: () -> Unit) {
                     Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("TV Live") })
                     Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("VIP") })
                     Tab(selected = selectedTab == 6, onClick = { selectedTab = 6 }, text = { Text("Payments") })
-                    // 🔥 NEW TAB
                     Tab(selected = selectedTab == 7, onClick = { selectedTab = 7 }, text = { Text("Merch") })
                     Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Theme") })
                     Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("Push") })
@@ -876,7 +884,6 @@ fun AdminScreen(onBack: () -> Unit) {
 
             if (selectedTab == 0) {
 
-                // 🔥 MOVIES JSON IMPORT CARD
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)),
@@ -1173,11 +1180,11 @@ fun AdminScreen(onBack: () -> Unit) {
 
                                     if (editingMovieId != null) {
                                         db.collection("homeland_movies").document(editingMovieId!!).set(newMovie).addOnSuccessListener {
-                                            isLoading = false; statusMessage = "Success! Updated."; editingMovieId = null; title = ""; posterUrl = ""; videoUrl = ""; episodesList = emptyList(); isAdultMovie = false
+                                            isLoading = false; statusMessage = "Success! Updated."; resetMovieForm()
                                         }.addOnFailureListener { isLoading = false; statusMessage = "Error: ${it.message}" }
                                     } else {
                                         db.collection("homeland_movies").add(newMovie).addOnSuccessListener {
-                                            isLoading = false; statusMessage = "Success! Added."; title = ""; posterUrl = ""; videoUrl = ""; episodesList = emptyList(); isAdultMovie = false
+                                            isLoading = false; statusMessage = "Success! Added."; resetMovieForm()
                                         }.addOnFailureListener { isLoading = false; statusMessage = "Error: ${it.message}" }
                                     }
                                 },
@@ -1187,13 +1194,12 @@ fun AdminScreen(onBack: () -> Unit) {
                             ) { Text(if (editingMovieId != null) "Update Content" else "Publish Content", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
 
                             if (editingMovieId != null) {
-                                TextButton(onClick = { editingMovieId = null; title = ""; posterUrl = ""; videoUrl = ""; episodesList = emptyList(); isAdultMovie = false }) { Text("Cancel Edit", color = Color.Gray) }
+                                TextButton(onClick = { resetMovieForm() }) { Text("Cancel Edit", color = Color.Gray) }
                             }
                         }
                     }
                 }
 
-                // 🔥 LAZY Manage Content — one item per movie (only visible rows compose)
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)),
@@ -1240,9 +1246,19 @@ fun AdminScreen(onBack: () -> Unit) {
                                 )
                             }
                             IconButton(onClick = {
-                                editingMovieId = movie.id; title = movie.title; posterUrl = movie.poster
-                                videoUrl = movie.videoUrl; selectedCategory = movie.category; selectedVj = movie.videoTag
-                                year = movie.year; isVipMovie = movie.isVip; episodesList = movie.episodes; isAdultMovie = movie.isAdult
+                                editingMovieId = movie.id
+                                title = movie.title
+                                posterUrl = movie.poster
+                                videoUrl = movie.videoUrl
+                                subtitleUrl = movie.subtitleUrl
+                                selectedCategory = movie.category
+                                selectedVj = movie.videoTag
+                                year = movie.year
+                                selectedType = movie.type
+                                isVipMovie = movie.isVip
+                                isFeaturedMovie = movie.isFeatured
+                                isAdultMovie = movie.isAdult
+                                episodesList = movie.episodes
                             }) { Icon(Icons.Default.Edit, "Edit", tint = Color.Yellow) }
                             IconButton(onClick = { db.collection("homeland_movies").document(movie.id).delete() }) {
                                 Icon(Icons.Default.Delete, "Delete", tint = Color.Red)
@@ -1252,7 +1268,6 @@ fun AdminScreen(onBack: () -> Unit) {
                 }
             } else if (selectedTab == 1) {
 
-                // 🔥 TV BULK SYNC CARD
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)),
@@ -1357,13 +1372,12 @@ fun AdminScreen(onBack: () -> Unit) {
                             ) { Text(if (editingTvId != null) "Update TV Channel" else "Publish TV Channel", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
 
                             if (editingTvId != null) {
-                                TextButton(onClick = { editingTvId = null; tvName = ""; tvLogo = ""; tvUrl = ""; isFeaturedTv = false }) { Text("Cancel Edit", color = Color.Gray) }
+                                TextButton(onClick = { editingTvId = null; tvName = ""; tvLogo = ""; tvUrl = ""; isVipTv = false; isFeaturedTv = false }) { Text("Cancel Edit", color = Color.Gray) }
                             }
                         }
                     }
                 }
 
-                // 🔥 LAZY Manage TV Channels — one item per channel
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)),
@@ -1395,7 +1409,7 @@ fun AdminScreen(onBack: () -> Unit) {
                                 contentScale = ContentScale.Crop
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            
+
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(tv.name, color = Color.White, fontSize = 13.sp, maxLines = 1)
                                 Text(
@@ -1404,12 +1418,12 @@ fun AdminScreen(onBack: () -> Unit) {
                                     fontSize = 10.sp
                                 )
                             }
-                            
+
                             IconButton(onClick = {
                                 editingTvId = tv.id; tvName = tv.name; tvLogo = tv.logo; tvUrl = tv.streamUrl
                                 tvCategory = tv.category; isVipTv = tv.isVip; isFeaturedTv = tv.isFeatured
                             }) { Icon(Icons.Default.Edit, "Edit", tint = Color.Yellow) }
-                            
+
                             IconButton(onClick = { db.collection("homeland_tv").document(tv.id).delete() }) {
                                 Icon(Icons.Default.Delete, "Delete", tint = Color.Red)
                             }
@@ -1576,7 +1590,7 @@ fun AdminScreen(onBack: () -> Unit) {
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
-                                            
+
                                             if (user.activeDevices != null && user.activeDevices.isNotEmpty()) {
                                                 Text("Devices: ${user.activeDevices.size} active", color = Color.Gray, fontSize = 10.sp)
                                             }
@@ -1714,9 +1728,6 @@ fun AdminScreen(onBack: () -> Unit) {
                     }
                 }
             } else if (selectedTab == 7) {
-                // 🔥 NEW MERCH TAB UI 🔥
-
-                // 1. ADD MERCH FORM
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)),
@@ -1774,7 +1785,6 @@ fun AdminScreen(onBack: () -> Unit) {
                     }
                 }
 
-                // 2. MANAGE EXISTING MERCH
                 item {
                     Text("Manage Store Items (${existingMerch.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -1791,7 +1801,6 @@ fun AdminScreen(onBack: () -> Unit) {
                                 Text(item.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 Text("UGX ${item.priceUgx}", color = Color(0xFFFCDC04), fontSize = 12.sp)
                             }
-                            // Stock Toggle
                             Text("In Stock", color = Color.Gray, fontSize = 10.sp, modifier = Modifier.padding(end = 4.dp))
                             Switch(
                                 checked = item.inStock,
@@ -1815,7 +1824,6 @@ fun AdminScreen(onBack: () -> Unit) {
                     }
                 }
 
-                // 3. VIEW ORDERS
                 item {
                     Text("Merch Orders (${merchOrders.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(top = 16.dp))
                 }
@@ -1840,7 +1848,7 @@ fun AdminScreen(onBack: () -> Unit) {
                                 Text("Address: ${order.address}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text("Date: $dateStr", color = Color.DarkGray, fontSize = 10.sp)
-                                
+
                                 Spacer(modifier = Modifier.height(12.dp))
                                 if (order.status == "pending") {
                                     Button(
@@ -2077,7 +2085,6 @@ fun AdminScreen(onBack: () -> Unit) {
     }
 }
 
-// 🔥 YOCINEMA SYNC NETWORK LOGIC
 suspend fun executeYocSync(context: Context, apiKey: String, db: FirebaseFirestore, onProgress: (String) -> Unit): Pair<Int, Int> = withContext(Dispatchers.IO) {
 
     onProgress("Checking database...")
