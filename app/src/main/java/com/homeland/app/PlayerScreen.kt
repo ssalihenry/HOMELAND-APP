@@ -37,6 +37,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -93,7 +97,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-// 🔥 ADDED IMPORTS FOR YOCINEMA TOKENS
 import android.net.Uri
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -102,7 +105,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-// 🔥 ADDED: Data class to hold actual video qualities from the manifest
 data class VideoQuality(
     val label: String,
     val width: Int,
@@ -112,7 +114,6 @@ data class VideoQuality(
     val trackIndex: Int
 )
 
-// 🔥 ADDED: Data class for Watch Party Chat
 data class ChatMessage(
     val sender: String,
     val text: String,
@@ -129,18 +130,19 @@ fun PlayerScreen(
     subtitleUrl: String? = null,
     tvSessionCode: String? = null,
     yocId: String? = null,
-    partyCode: String? = null,  
-    isHost: Boolean = false,    
-    movieId: String? = null,        
-    profileName: String? = null,    
+    partyCode: String? = null,
+    isHost: Boolean = false,
+    movieId: String? = null,
+    profileName: String? = null,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = context as? LifecycleOwner
     val configuration = LocalConfiguration.current
     val coroutineScope = rememberCoroutineScope()
     val db = FirebaseFirestore.getInstance()
-    
+
     var showResumeDialog by remember { mutableStateOf(startPosition > 5000L) }
 
     var currentVideoUrl by remember { mutableStateOf(videoUrl) }
@@ -148,7 +150,7 @@ fun PlayerScreen(
     var isLocked by remember { mutableStateOf(false) }
     var showChannelSwitcher by remember { mutableStateOf(false) }
     var tvChannels by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
-    
+
     var showSeekRipple by remember { mutableStateOf(false) }
     var seekRippleLeft by remember { mutableStateOf(true) }
 
@@ -164,17 +166,18 @@ fun PlayerScreen(
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var showAspectMenu by remember { mutableStateOf(false) }
-    
+
     var showSleepMenu by remember { mutableStateOf(false) }
     var sleepTimerMillis by remember { mutableLongStateOf(0L) }
-    
+    var sleepFadeStartVolume by remember { mutableIntStateOf(0) }
+
     var smartPauseEnabled by remember { mutableStateOf(false) }
 
     var isAudioOnly by remember { mutableStateOf(false) }
 
     var hasError by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
-    var retryCount by remember { mutableIntStateOf(0) } 
+    var retryCount by remember { mutableIntStateOf(0) }
 
     var hasStartedPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -183,10 +186,11 @@ fun PlayerScreen(
 
     val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     var batteryLevel by remember { mutableIntStateOf(batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)) }
+    var batterySaverActive by remember { mutableStateOf(false) }
 
     val trackSelector = remember { DefaultTrackSelector(context) }
     var currentQuality by remember { mutableStateOf("Auto") }
-    
+
     var availableQualities by remember { mutableStateOf<List<VideoQuality>>(emptyList()) }
     val tokenState = remember { mutableStateOf<String?>(null) }
 
@@ -197,14 +201,19 @@ fun PlayerScreen(
     var currentVolume by remember { mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) }
 
     var showGestureOverlay by remember { mutableStateOf(false) }
-    var gestureType by remember { mutableStateOf("") } 
-    var gestureValue by remember { mutableFloatStateOf(0f) } 
+    var gestureType by remember { mutableStateOf("") }
+    var gestureValue by remember { mutableFloatStateOf(0f) }
     var seekPreviewTime by remember { mutableLongStateOf(0L) }
+
+    // 🔥 SLIDER DRAG STATE — prevents periodic updates from fighting user's drag
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekPosition by remember { mutableLongStateOf(0L) }
 
     // 🔥 CHAT STATE
     var showChat by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    val chatListState = rememberLazyListState()
     val currentUserName = FirebaseAuth.getInstance().currentUser?.email?.split("@")?.getOrNull(0) ?: "Guest"
 
     val exoPlayer = remember {
@@ -219,7 +228,7 @@ fun PlayerScreen(
         val resolvingDataSourceFactory = ResolvingDataSource.Factory(dataSourceFactory) { dataSpec ->
             var finalUri = dataSpec.uri
             val uriString = finalUri.toString()
-            
+
             if (uriString.contains("muno-yoc-proxy") && !uriString.contains("streamToken=")) {
                 val token = tokenState.value
                 if (!token.isNullOrEmpty()) {
@@ -232,8 +241,8 @@ fun PlayerScreen(
         }
 
         val minBuffer = if (currentVideoUrl.contains("m3u8", ignoreCase = true)) 5000 else 15000
-        val maxBuffer = if (currentVideoUrl.contains("m3u8", ignoreCase = true)) 15000 else 50000 
-        
+        val maxBuffer = if (currentVideoUrl.contains("m3u8", ignoreCase = true)) 15000 else 50000
+
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(minBuffer, maxBuffer, 2500, 5000)
             .build()
@@ -250,59 +259,67 @@ fun PlayerScreen(
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                     .build(),
-                true 
+                true
             )
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK) 
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }
 
-    // 🔥 BATTERY SAVER
+    // 🔥 BATTERY SAVER — uses flag + label matched to actual cap, auto-restores when battery recovers
     LaunchedEffect(Unit) {
         while (true) {
             batteryLevel = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            if (batteryLevel < 15 && currentQuality != "144p" && !isAudioOnly) {
-                currentQuality = "144p"
+            if (batteryLevel < 15 && !batterySaverActive && !isAudioOnly) {
+                batterySaverActive = true
+                currentQuality = "360p (Batt Saver)"
                 trackSelector.parameters = trackSelector.buildUponParameters()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .setMaxVideoSize(640, 360) 
+                    .setMaxVideoSize(640, 360)
                     .setMaxVideoBitrate(500000)
+                    .build()
+            } else if (batteryLevel >= 15 && batterySaverActive) {
+                batterySaverActive = false
+                currentQuality = "Auto"
+                trackSelector.parameters = trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .setMaxVideoBitrate(Int.MAX_VALUE)
                     .build()
             }
             delay(60000)
         }
     }
 
-    // 🔥 SAVE WATCH HISTORY EVERY 10 SECONDS (WITH INCOGNITO CHECK)
+    // 🔥 SAVE WATCH HISTORY — Incognito checked INSIDE the loop now
     LaunchedEffect(movieId, profileName, exoPlayer) {
-        // 🔥 FEATURE 33: INCOGNITO MODE CHECK
-        if (SettingsManager.isIncognito(context)) return@LaunchedEffect
-        
         if (!movieId.isNullOrEmpty() && profileName != null) {
             while (true) {
-                if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_READY) {
-                    val currentPos = exoPlayer.currentPosition
-                    val dur = exoPlayer.duration
-                    if (dur > 0 && currentPos > 0) {
-                        val uid = FirebaseAuth.getInstance().currentUser?.uid
-                        if (uid != null) {
-                            db.collection("users").document(uid).collection("history").document(movieId).set(
-                                mapOf(
-                                    "progress" to currentPos,
-                                    "duration" to dur,
-                                    "profile" to profileName,
-                                    "timestamp" to System.currentTimeMillis()
+                if (!SettingsManager.isIncognito(context)) {
+                    if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_READY) {
+                        val currentPos = exoPlayer.currentPosition
+                        val dur = exoPlayer.duration
+                        if (dur > 0 && currentPos > 0) {
+                            val uid = FirebaseAuth.getInstance().currentUser?.uid
+                            if (uid != null) {
+                                db.collection("users").document(uid).collection("history").document(movieId).set(
+                                    mapOf(
+                                        "progress" to currentPos,
+                                        "duration" to dur,
+                                        "profile" to profileName,
+                                        "timestamp" to System.currentTimeMillis()
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
-                delay(10000) 
+                delay(10000)
             }
         }
     }
 
-    // WATCH PARTY SYNC
+    // WATCH PARTY SYNC (host)
     LaunchedEffect(partyCode, isHost, exoPlayer) {
         if (partyCode != null && isHost) {
             while (true) {
@@ -320,18 +337,19 @@ fun PlayerScreen(
         }
     }
 
+    // WATCH PARTY SYNC (joiner) — threshold raised from 2000ms → 5000ms
     LaunchedEffect(partyCode, isHost, exoPlayer) {
         if (partyCode != null && !isHost) {
             db.collection("watch_parties").document(partyCode).addSnapshotListener { snapshot, error ->
                 if (snapshot != null && snapshot.exists()) {
                     val hostIsPlaying = snapshot.getBoolean("isPlaying") ?: false
                     val hostPosition = snapshot.getLong("position") ?: 0L
-                    
+
                     if (hostIsPlaying && !exoPlayer.isPlaying) exoPlayer.play()
                     if (!hostIsPlaying && exoPlayer.isPlaying) exoPlayer.pause()
-                    
+
                     val difference = kotlin.math.abs(exoPlayer.currentPosition - hostPosition)
-                    if (difference > 2000) {
+                    if (difference > 5000) {
                         exoPlayer.seekTo(hostPosition)
                     }
                 }
@@ -357,16 +375,23 @@ fun PlayerScreen(
         }
     }
 
+    // 🔥 CHAT AUTO-SCROLL
+    LaunchedEffect(chatMessages.size) {
+        if (chatMessages.isNotEmpty()) {
+            chatListState.animateScrollToItem(chatMessages.size - 1)
+        }
+    }
+
     LaunchedEffect(videoUrl, episodes, yocId) {
         val isSeries = episodes.isNotEmpty() || videoUrl.contains("/episodes/")
-        
+
         if (!yocId.isNullOrEmpty()) {
             tokenState.value = fetchFreshYocToken(yocId)
         }
-        
+
         val finalVideoUrl = proxyYocUrl(videoUrl, tokenState.value, isSeries)
         val finalEpisodes = episodes.map { ep -> ep.copy(url = proxyYocUrl(ep.url, tokenState.value, true)) }
-        
+
         if (finalVideoUrl.contains("youtube.com") || finalVideoUrl.contains("youtu.be")) {
             hasError = true
             errorMessage = "YouTube links are not supported. This channel requires a direct stream (.m3u8 or .mpd)."
@@ -382,22 +407,38 @@ fun PlayerScreen(
             hasStartedPlaying = true
             return@LaunchedEffect
         }
-        
-        if (finalEpisodes.isNotEmpty()) {
-            val mediaItems = finalEpisodes.map { ep ->
+
+        // 🔥 EPISODE URLs FILTERED for YouTube/DRM — was previously skipped
+        val validEpisodes = finalEpisodes.filter { ep ->
+            !ep.url.contains("youtube.com", ignoreCase = true) &&
+            !ep.url.contains("youtu.be", ignoreCase = true) &&
+            !ep.url.contains("cenc.mpd", ignoreCase = true) &&
+            !ep.url.contains("/dash/enc/", ignoreCase = true)
+        }
+
+        if (finalEpisodes.isNotEmpty() && validEpisodes.isEmpty()) {
+            hasError = true
+            errorMessage = "All episodes use unsupported streams (YouTube/DRM). Please update this series."
+            isBuffering = false
+            hasStartedPlaying = true
+            return@LaunchedEffect
+        }
+
+        if (validEpisodes.isNotEmpty()) {
+            val mediaItems = validEpisodes.map { ep ->
                 val mediaMetadata = androidx.media3.common.MediaMetadata.Builder().setTitle("${ep.season} ${ep.episode}").build()
                 MediaItem.Builder().setUri(ep.url).setMediaMetadata(mediaMetadata).build()
             }
             exoPlayer.setMediaItems(mediaItems)
         } else {
             val mediaItemBuilder = MediaItem.Builder().setUri(finalVideoUrl)
-            
+
             if (finalVideoUrl.contains(".m3u8", ignoreCase = true)) {
                 mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
                 val liveConfig = MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(5000) 
-                    .setMaxPlaybackSpeed(1.1f) 
-                    .setMinPlaybackSpeed(0.9f) 
+                    .setTargetOffsetMs(5000)
+                    .setMaxPlaybackSpeed(1.1f)
+                    .setMinPlaybackSpeed(0.9f)
                     .build()
                 mediaItemBuilder.setLiveConfiguration(liveConfig)
             } else if (finalVideoUrl.contains(".mpd", ignoreCase = true)) {
@@ -405,10 +446,10 @@ fun PlayerScreen(
             } else if (finalVideoUrl.contains(".mp4", ignoreCase = true)) {
                 mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MP4)
             }
-            
+
             exoPlayer.setMediaItem(mediaItemBuilder.build())
         }
-        
+
         if (startPosition <= 5000L) {
             exoPlayer.seekTo(startPosition)
             exoPlayer.playWhenReady = true
@@ -416,7 +457,7 @@ fun PlayerScreen(
             exoPlayer.seekTo(0)
             exoPlayer.playWhenReady = false
         }
-        
+
         try {
             exoPlayer.prepare()
         } catch (e: Exception) {
@@ -493,7 +534,26 @@ fun PlayerScreen(
         trackSelector.parameters = params.build()
     }
 
-    LaunchedEffect(exoPlayer) {
+    // 🔥 SMART PAUSE — pauses on background/screen-off, resumes on return. Skips PiP.
+    DisposableEffect(smartPauseEnabled, lifecycleOwner) {
+        if (!smartPauseEnabled || lifecycleOwner == null) return@DisposableEffect onDispose { }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (activity?.isInPictureInPictureMode != true && exoPlayer.isPlaying) exoPlayer.pause()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_ENDED) exoPlayer.play()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 🔥 PLAYER LISTENER — moved to DisposableEffect so it's properly removed
+    DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
 
@@ -503,8 +563,8 @@ fun PlayerScreen(
                     Player.STATE_READY -> {
                         isBuffering = false
                         hasStartedPlaying = true
-                        hasError = false 
-                        retryCount = 0 
+                        hasError = false
+                        retryCount = 0
                     }
                     Player.STATE_ENDED -> {
                         isBuffering = false
@@ -513,7 +573,6 @@ fun PlayerScreen(
                             try { exoPlayer.prepare() } catch (_: Exception) {}
                             exoPlayer.play()
                         } else {
-                            // 🔥 FEATURE 1: AUTO-PLAY NEXT EPISODE
                             if (SettingsManager.isAutoPlay(context) && exoPlayer.hasNextMediaItem()) {
                                 exoPlayer.seekToNext()
                                 exoPlayer.play()
@@ -523,7 +582,7 @@ fun PlayerScreen(
                     Player.STATE_IDLE -> isBuffering = false
                 }
             }
-            
+
             override fun onTracksChanged(tracks: Tracks) {
                 super.onTracksChanged(tracks)
                 val videoQualities = mutableListOf<VideoQuality>()
@@ -553,15 +612,15 @@ fun PlayerScreen(
                     .map { (_, qualities) -> qualities.maxByOrNull { it.bitrate }!! }
                     .sortedByDescending { it.height }
             }
-            
+
             override fun onPlayerError(error: PlaybackException) {
                 super.onPlayerError(error)
-                
+
                 if (retryCount < 5 && episodes.isEmpty()) {
-                    retryCount += 1 
+                    retryCount += 1
                     isBuffering = true
                     hasError = false
-                    
+
                     coroutineScope.launch {
                         delay(2000)
                         try { exoPlayer.prepare() } catch (_: Exception) {}
@@ -575,9 +634,15 @@ fun PlayerScreen(
             }
         }
         exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
+    }
 
+    // 🔥 POSITION POLLING — separate from listener
+    LaunchedEffect(exoPlayer) {
         while (true) {
-            currentPosition = exoPlayer.currentPosition
+            if (!isSeeking) {
+                currentPosition = exoPlayer.currentPosition
+            }
             duration = exoPlayer.duration.coerceAtLeast(0L)
             delay(500)
         }
@@ -596,18 +661,25 @@ fun PlayerScreen(
             delay(1000)
         }
     }
-    
+
+    // 🔥 SLEEP TIMER — captures volume at fade start, respects user changes, restores correctly
     LaunchedEffect(sleepTimerMillis) {
         if (sleepTimerMillis > 0) {
             delay(1000)
             sleepTimerMillis -= 1000
             if (sleepTimerMillis <= 5000 && sleepTimerMillis > 0) {
-                val fadeVol = ((sleepTimerMillis / 5000f) * currentVolume).toInt()
+                if (sleepFadeStartVolume == 0) {
+                    sleepFadeStartVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                }
+                val fadeVol = ((sleepTimerMillis / 5000f) * sleepFadeStartVolume).toInt()
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, fadeVol, 0)
             }
             if (sleepTimerMillis <= 0) {
                 exoPlayer.pause()
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, currentVolume, 0) 
+                if (sleepFadeStartVolume > 0) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, sleepFadeStartVolume, 0)
+                }
+                sleepFadeStartVolume = 0
             }
         }
     }
@@ -622,8 +694,7 @@ fun PlayerScreen(
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     DisposableEffect(Unit) {
-        onDispose { 
-            // 🔥 FEATURE 33: INCOGNITO CHECK ON CLOSE
+        onDispose {
             if (!SettingsManager.isIncognito(context) && !movieId.isNullOrEmpty() && profileName != null) {
                 val currentPos = exoPlayer.currentPosition
                 val dur = exoPlayer.duration
@@ -697,7 +768,7 @@ fun PlayerScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         player = exoPlayer
-                        useController = false 
+                        useController = false
                         layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     }
                 },
@@ -749,7 +820,7 @@ fun PlayerScreen(
                 .pointerInput(isAudioOnly, hasError, hasStartedPlaying, isLocked) {
                     detectDragGestures(
                         onDragStart = { offset ->
-                            if (showControls || isAudioOnly || hasError || !hasStartedPlaying || isLocked) return@detectDragGestures 
+                            if (showControls || isAudioOnly || hasError || !hasStartedPlaying || isLocked) return@detectDragGestures
                             val isLeftSide = offset.x < configuration.screenWidthDp / 2
                             gestureType = if (isLeftSide) "brightness" else "volume"
                             showGestureOverlay = true
@@ -761,12 +832,12 @@ fun PlayerScreen(
                             change.consume()
                             if (abs(dragAmount.x) > abs(dragAmount.y)) {
                                 gestureType = "seek"
-                                val seekSensitivity = 500f 
+                                val seekSensitivity = 500f
                                 val seekDelta = (dragAmount.x * seekSensitivity).toLong()
                                 seekPreviewTime = (seekPreviewTime + seekDelta).coerceIn(0L, duration)
                                 gestureValue = if (duration > 0) seekPreviewTime.toFloat() / duration.toFloat() else 0f
                             } else {
-                                val delta = -dragAmount.y / 300f 
+                                val delta = -dragAmount.y / 300f
                                 gestureValue = (gestureValue + delta).coerceIn(0f, 1f)
                                 if (gestureType == "volume") {
                                     val newVol = (gestureValue * maxVolume).toInt()
@@ -883,7 +954,7 @@ fun PlayerScreen(
                     Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { exoPlayer.pause(); onClose() }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
                     Spacer(modifier = Modifier.width(16.dp))
                     Text(currentTitle, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    
+
                     if (episodes.isEmpty()) {
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { showChannelSwitcher = true }, contentAlignment = Alignment.Center) {
                             Icon(Icons.Default.PlaylistPlay, "Channels", tint = Color.White)
@@ -897,23 +968,30 @@ fun PlayerScreen(
 
                 Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(formatTime(currentPosition), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Slider(value = currentPosition.toFloat(), onValueChange = { exoPlayer.seekTo(it.toLong()) }, valueRange = 0f..duration.toFloat().coerceAtLeast(1f), colors = SliderDefaults.colors(thumbColor = Color(0xFFE50914), activeTrackColor = Color(0xFFE50914), inactiveTrackColor = Color.White.copy(alpha = 0.2f)), modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                        Text(formatTime(if (isSeeking) seekPosition else currentPosition), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Slider(
+                            value = (if (isSeeking) seekPosition else currentPosition).toFloat(),
+                            onValueChange = { isSeeking = true; seekPosition = it.toLong() },
+                            onValueChangeFinished = { exoPlayer.seekTo(seekPosition); isSeeking = false },
+                            valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
+                            colors = SliderDefaults.colors(thumbColor = Color(0xFFE50914), activeTrackColor = Color(0xFFE50914), inactiveTrackColor = Color.White.copy(alpha = 0.2f)),
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                        )
                         Text(formatTime(duration), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        
+
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { isLocked = true; showControls = false }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Lock, "Lock", tint = Color.White, modifier = Modifier.size(22.dp)) }
 
                         if (partyCode != null) {
-                            Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (showChat) Color(0xFF3B82F6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (showChat) Color(0xFF3B82F6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { showChat = !showChat }, contentAlignment = Alignment.Center) { 
-                                Icon(Icons.Default.Chat, "Chat", tint = if (showChat) Color(0xFF3B82F6) else Color.White, modifier = Modifier.size(22.dp)) 
+                            Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (showChat) Color(0xFF3B82F6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (showChat) Color(0xFF3B82F6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { showChat = !showChat }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Chat, "Chat", tint = if (showChat) Color(0xFF3B82F6) else Color.White, modifier = Modifier.size(22.dp))
                             }
                         }
 
-                        Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (smartPauseEnabled) Color(0xFF8B5CF6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { smartPauseEnabled = !smartPauseEnabled }, contentAlignment = Alignment.Center) { 
-                            Icon(Icons.Default.Visibility, "Smart Pause", tint = if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(22.dp)) 
+                        Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (smartPauseEnabled) Color(0xFF8B5CF6).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { smartPauseEnabled = !smartPauseEnabled }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Visibility, "Smart Pause", tint = if (smartPauseEnabled) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(22.dp))
                         }
 
                         Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (isAudioOnly) Color(0xFFE50914).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (isAudioOnly) Color(0xFFE50914) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { isAudioOnly = !isAudioOnly }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Headphones, "Audio Only", tint = if (isAudioOnly) Color(0xFFE50914) else Color.White, modifier = Modifier.size(22.dp)) }
@@ -923,36 +1001,37 @@ fun PlayerScreen(
                         Box {
                             Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(if (sleepTimerMillis > 0) Color(0xFFE50914).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f)).border(1.dp, if (sleepTimerMillis > 0) Color(0xFFE50914) else Color.White.copy(alpha = 0.15f), CircleShape).clickable { showSleepMenu = !showSleepMenu; showSpeedMenu = false; showQualityMenu = false; showAspectMenu = false }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Timer, "Sleep", tint = if (sleepTimerMillis > 0) Color(0xFFE50914) else Color.White, modifier = Modifier.size(22.dp)) }
                             DropdownMenu(expanded = showSleepMenu, onDismissRequest = { showSleepMenu = false }, modifier = Modifier.background(Color(0xFF15171E))) {
-                                DropdownMenuItem(text = { Text("Off", color = if(sleepTimerMillis == 0L) Color(0xFFE50914) else Color.White) }, onClick = { sleepTimerMillis = 0L; showSleepMenu = false })
-                                DropdownMenuItem(text = { Text("15 mins", color = Color.White) }, onClick = { sleepTimerMillis = 15 * 60 * 1000L; showSleepMenu = false })
-                                DropdownMenuItem(text = { Text("30 mins", color = Color.White) }, onClick = { sleepTimerMillis = 30 * 60 * 1000L; showSleepMenu = false })
-                                DropdownMenuItem(text = { Text("60 mins", color = Color.White) }, onClick = { sleepTimerMillis = 60 * 60 * 1000L; showSleepMenu = false })
+                                DropdownMenuItem(text = { Text("Off", color = if(sleepTimerMillis == 0L) Color(0xFFE50914) else Color.White) }, onClick = { sleepTimerMillis = 0L; sleepFadeStartVolume = 0; showSleepMenu = false })
+                                DropdownMenuItem(text = { Text("15 mins", color = Color.White) }, onClick = { sleepTimerMillis = 15 * 60 * 1000L; sleepFadeStartVolume = 0; showSleepMenu = false })
+                                DropdownMenuItem(text = { Text("30 mins", color = Color.White) }, onClick = { sleepTimerMillis = 30 * 60 * 1000L; sleepFadeStartVolume = 0; showSleepMenu = false })
+                                DropdownMenuItem(text = { Text("60 mins", color = Color.White) }, onClick = { sleepTimerMillis = 60 * 60 * 1000L; sleepFadeStartVolume = 0; showSleepMenu = false })
                             }
                         }
                         Box {
                             Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { showSpeedMenu = !showSpeedMenu; showQualityMenu = false; showAspectMenu = false; showSleepMenu = false }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Speed, "Speed", tint = Color.White, modifier = Modifier.size(22.dp)) }
-                            DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }, modifier = Modifier.background(Color(0xFF15171E))) { 
-                                listOf(0.5f, 1f, 1.5f, 2f).forEach { speed -> 
+                            DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }, modifier = Modifier.background(Color(0xFF15171E))) {
+                                listOf(0.5f, 1f, 1.5f, 2f).forEach { speed ->
                                     DropdownMenuItem(
-                                        text = { Text("${speed}x", color = if(playbackSpeed == speed) Color(0xFFE50914) else Color.White) }, 
-                                        onClick = { 
+                                        text = { Text("${speed}x", color = if(playbackSpeed == speed) Color(0xFFE50914) else Color.White) },
+                                        onClick = {
                                             playbackSpeed = speed
                                             exoPlayer.playbackParameters = PlaybackParameters(speed, 1.0f)
-                                            showSpeedMenu = false 
+                                            showSpeedMenu = false
                                         }
-                                    ) 
-                                } 
+                                    )
+                                }
                             }
                         }
                         if (!isAudioOnly) {
                             Box {
                                 Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape).clickable { showQualityMenu = !showQualityMenu; showSpeedMenu = false; showAspectMenu = false; showSleepMenu = false }, contentAlignment = Alignment.Center) { Icon(Icons.Default.HighQuality, "Quality", tint = Color.White, modifier = Modifier.size(22.dp)) }
-                                
+
                                 DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }, modifier = Modifier.background(Color(0xFF15171E))) {
                                     DropdownMenuItem(
                                         text = { Text("Auto", color = if(currentQuality == "Auto") Color(0xFFE50914) else Color.White) },
-                                        onClick = { 
+                                        onClick = {
                                             currentQuality = "Auto"
+                                            batterySaverActive = false
                                             trackSelector.parameters = trackSelector.buildUponParameters()
                                                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
@@ -964,8 +1043,9 @@ fun PlayerScreen(
                                     availableQualities.forEach { quality ->
                                         DropdownMenuItem(
                                             text = { Text(quality.label, color = if(currentQuality == quality.label) Color(0xFFE50914) else Color.White) },
-                                            onClick = { 
+                                            onClick = {
                                                 currentQuality = quality.label
+                                                batterySaverActive = false
                                                 val override = TrackSelectionOverride(quality.trackGroup, quality.trackIndex)
                                                 trackSelector.parameters = trackSelector.buildUponParameters()
                                                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
@@ -998,7 +1078,7 @@ fun PlayerScreen(
                 }
             }
         }
-        
+
         if (sleepTimerMillis > 0 && !showControls && !hasError && hasStartedPlaying && !isLocked) {
             Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.5f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp)) {
                 val mins = sleepTimerMillis / 60000
@@ -1023,8 +1103,8 @@ fun PlayerScreen(
                         Text("Party Chat", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         IconButton(onClick = { showChat = false }, modifier = Modifier.size(24.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
                     }
-                    
-                    LazyColumn(modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
+
+                    LazyColumn(state = chatListState, modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
                         items(chatMessages) { msg ->
                             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = if (msg.sender == currentUserName) Arrangement.End else Arrangement.Start) {
                                 Column(horizontalAlignment = if (msg.sender == currentUserName) Alignment.End else Alignment.Start) {
@@ -1036,20 +1116,20 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    
+
                     Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
-                            value = chatInput, 
-                            onValueChange = { chatInput = it }, 
-                            modifier = Modifier.weight(1f).height(45.dp), 
-                            placeholder = { Text("Type...", color = Color.Gray, fontSize = 12.sp) }, 
+                            value = chatInput,
+                            onValueChange = { chatInput = it },
+                            modifier = Modifier.weight(1f).height(45.dp),
+                            placeholder = { Text("Type...", color = Color.Gray, fontSize = 12.sp) },
                             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Color(0xFF3B82F6), unfocusedBorderColor = Color.Gray)
                         )
                         Spacer(Modifier.width(4.dp))
-                        
+
                         IconButton(onClick = { db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to "🌹 Sent a Rose!", "timestamp" to System.currentTimeMillis())) }) { Text("🌹", fontSize = 20.sp) }
                         IconButton(onClick = { db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to "🍿 Sent Popcorn!", "timestamp" to System.currentTimeMillis())) }) { Text("🍿", fontSize = 20.sp) }
-                        
+
                         IconButton(onClick = {
                             if (chatInput.isNotBlank()) {
                                 db.collection("watch_parties").document(partyCode).collection("messages").add(mapOf("sender" to currentUserName, "text" to chatInput, "timestamp" to System.currentTimeMillis()))
@@ -1072,15 +1152,15 @@ fun PlayerScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(errorMessage, color = Color.Gray, fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 20.sp, modifier = Modifier.padding(horizontal = 16.dp))
                     Spacer(modifier = Modifier.height(40.dp))
-                    Button(onClick = { 
+                    Button(onClick = {
                         hasError = false
                         hasStartedPlaying = false
                         isBuffering = true
                         retryCount = 0
                         try { exoPlayer.prepare() } catch (_: Exception) {}
                         exoPlayer.playWhenReady = true
-                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)), shape = RoundedCornerShape(50), modifier = Modifier.height(56.dp).fillMaxWidth(0.85f).shadow(12.dp, RoundedCornerShape(50), spotColor = Color(0xFFE50914), ambientColor = Color(0xFFE50914))) { 
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White); Spacer(modifier = Modifier.width(10.dp)); Text("Retry", fontSize = 17.sp, fontWeight = FontWeight.Bold) 
+                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)), shape = RoundedCornerShape(50), modifier = Modifier.height(56.dp).fillMaxWidth(0.85f).shadow(12.dp, RoundedCornerShape(50), spotColor = Color(0xFFE50914), ambientColor = Color(0xFFE50914))) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White); Spacer(modifier = Modifier.width(10.dp)); Text("Retry", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     TextButton(onClick = { exoPlayer.pause(); onClose() }) { Text("Close Player", color = Color.Gray, fontSize = 15.sp, fontWeight = FontWeight.Medium) }
@@ -1128,9 +1208,9 @@ fun PlayerScreen(
                                 hasStartedPlaying = false
                                 isBuffering = true
                                 hasError = false
-                                
+
                                 val mediaItemBuilder = MediaItem.Builder().setUri(channel.streamUrl)
-                                
+
                                 if (channel.streamUrl.contains(".m3u8", ignoreCase = true)) {
                                     mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
                                     mediaItemBuilder.setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(5000).setMaxPlaybackSpeed(1.1f).setMinPlaybackSpeed(0.9f).build())
@@ -1139,7 +1219,7 @@ fun PlayerScreen(
                                 } else if (channel.streamUrl.contains(".mp4", ignoreCase = true)) {
                                     mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MP4)
                                 }
-                                
+
                                 try {
                                     exoPlayer.setMediaItem(mediaItemBuilder.build())
                                     exoPlayer.prepare()
@@ -1183,7 +1263,7 @@ suspend fun fetchFreshYocToken(yocId: String): String? = withContext(Dispatchers
         conn.setRequestProperty("Content-Type", "application/json")
         conn.doOutput = true
         conn.outputStream.use { it.write("{}".toByteArray()) }
-        
+
         if (conn.responseCode == 200) {
             val response = conn.inputStream.bufferedReader().readText()
             val json = JSONObject(response)
@@ -1203,13 +1283,13 @@ suspend fun fetchFreshYocToken(yocId: String): String? = withContext(Dispatchers
 fun proxyYocUrl(url: String, token: String?, isSeries: Boolean = false): String {
     if (url.isEmpty()) return url
     if (!url.contains("api.yocinema.dpdns.org")) return url
-    
+
     val parts = url.split("api.yocinema.dpdns.org/api/v1")
     val path = if (parts.size > 1) parts[1] else ""
-    
+
     val sep = if (path.contains("?")) "&" else "?"
     var out = "https://muno-yoc-proxy.henryssali219.workers.dev$path"
-    
+
     if (!token.isNullOrEmpty()) {
         out += "$sep" + "streamToken=" + URLEncoder.encode(token, "UTF-8")
     }
