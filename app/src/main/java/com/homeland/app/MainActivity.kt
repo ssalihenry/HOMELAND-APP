@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
@@ -116,7 +117,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -125,7 +128,7 @@ import java.io.File
 import kotlin.random.Random
 
 const val ADMIN_EMAIL = "ssalihenry136@gmail.com"
-const val WHATSAPP_NUMBER = "256742199254" 
+const val WHATSAPP_NUMBER = "256742199254"
 val movieCategories = listOf("All", "Action", "Sci-Fi", "Comedy", "Animation", "Romantic", "Horror", "Adventure")
 val tvCategories = listOf("All", "News", "Sports", "Movies", "Entertainment", "Music", "Kids")
 
@@ -135,7 +138,7 @@ data class ClientVipPlan(val id: String = "", val name: String = "", val price: 
 class Base64ImageMapper : Mapper<String, Bitmap> {
     override fun map(data: String, options: Options): Bitmap? {
         if (data.startsWith("http://") || data.startsWith("https://")) return null
-        if (data.length > 100) { 
+        if (data.length > 100) {
             return try {
                 val base64String = if (data.contains("base64,")) data.substringAfter("base64,") else data
                 val cleanBase64 = base64String.replace("\\s".toRegex(), "")
@@ -143,7 +146,7 @@ class Base64ImageMapper : Mapper<String, Bitmap> {
                 val bOptions = BitmapFactory.Options()
                 bOptions.inJustDecodeBounds = true
                 BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size, bOptions)
-                val reqSize = 1000 
+                val reqSize = 1000
                 var inSampleSize = 1
                 if (bOptions.outHeight > reqSize || bOptions.outWidth > reqSize) {
                     val halfHeight = bOptions.outHeight / 2
@@ -244,6 +247,7 @@ fun downloadFile(context: Context, url: String, fileName: String, saveToPublic: 
 fun PaymentDialog(userEmail: String, onDismiss: () -> Unit) {
     var tidInput by remember { mutableStateOf("") }; var isLoading by remember { mutableStateOf(false) }; var isSuccess by remember { mutableStateOf(false) }
     var plans by remember { mutableStateOf<List<ClientVipPlan>>(emptyList()) }; var selectedPlan by remember { mutableStateOf<ClientVipPlan?>(null) }
+    val context = LocalContext.current
 
     LaunchedEffect(Unit) {
         FirebaseFirestore.getInstance().collection("homeland_vip_plans").get().addOnSuccessListener { snap ->
@@ -290,7 +294,16 @@ fun PaymentDialog(userEmail: String, onDismiss: () -> Unit) {
                     Button(onClick = {
                         if (tidInput.isNotBlank() && selectedPlan != null) {
                             isLoading = true
-                            FirebaseFirestore.getInstance().collection("payment_requests").add(hashMapOf("email" to userEmail, "tid" to tidInput.trim(), "planName" to selectedPlan!!.name, "price" to selectedPlan!!.price, "days" to selectedPlan!!.days, "status" to "pending", "timestamp" to System.currentTimeMillis())).addOnSuccessListener { isLoading = false; isSuccess = true }.addOnFailureListener { isLoading = false }
+                            val db = FirebaseFirestore.getInstance()
+                            // 🔥 FIX #15: Prevent duplicate pending submissions
+                            db.collection("payment_requests").whereEqualTo("email", userEmail).whereEqualTo("status", "pending").get().addOnSuccessListener { existing ->
+                                if (!existing.isEmpty) {
+                                    isLoading = false
+                                    Toast.makeText(context, "You already have a pending payment. Please wait.", Toast.LENGTH_LONG).show()
+                                } else {
+                                    db.collection("payment_requests").add(hashMapOf("email" to userEmail, "tid" to tidInput.trim(), "planName" to selectedPlan!!.name, "price" to selectedPlan!!.price, "days" to selectedPlan!!.days, "status" to "pending", "timestamp" to System.currentTimeMillis())).addOnSuccessListener { isLoading = false; isSuccess = true }.addOnFailureListener { isLoading = false; Toast.makeText(context, "Failed. Try again.", Toast.LENGTH_SHORT).show() }
+                                }
+                            }.addOnFailureListener { isLoading = false; Toast.makeText(context, "Network error. Try again.", Toast.LENGTH_SHORT).show() }
                         }
                     }, enabled = !isLoading && tidInput.isNotBlank() && selectedPlan != null, modifier = Modifier.fillMaxWidth().height(56.dp).shadow(12.dp, RoundedCornerShape(50), spotColor = Color(0xFFE50914), ambientColor = Color(0xFFE50914)), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)), shape = RoundedCornerShape(50)) { if (isLoading) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp)) else Text("Submit Payment", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                     Spacer(Modifier.height(12.dp)); TextButton(onClick = onDismiss) { Text("Cancel", color = Color.Gray) }
@@ -306,12 +319,11 @@ class MainActivity : ComponentActivity(), ImageLoaderFactory {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 🛡️ TAMPER DETECTION
-if (SecurityCheck.isCompromised(this)) {
-    android.widget.Toast.makeText(this, "Security Alert: Modified app or Emulator detected. Closing.", android.widget.Toast.LENGTH_LONG).show()
-    finish() // Instantly closes the app
-    return
-}
+        if (SecurityCheck.isCompromised(this)) {
+            android.widget.Toast.makeText(this, "Security Alert: Modified app or Emulator detected. Closing.", android.widget.Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         handleIntent(intent)
         try { FirebaseFirestore.getInstance().firestoreSettings = FirebaseFirestoreSettings.Builder().setPersistenceEnabled(true).setCacheSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED).build() } catch (e: Exception) {}
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -328,9 +340,21 @@ if (SecurityCheck.isCompromised(this)) {
 
             val db = FirebaseFirestore.getInstance()
             var appTheme by remember { mutableStateOf(ThemeConfig()) }; var isMaintenanceMode by remember { mutableStateOf(false) }; var maintenanceMessage by remember { mutableStateOf("We'll be back soon!") }
-val isAmoledMode = SettingsManager.isAmoled(this@MainActivity)
-val actualBackground = if (isAmoledMode) Color.Black else appTheme.background
-            
+
+            // 🔥 FIX #6: AMOLED is now reactive — toggle works immediately, no restart needed
+            var isAmoledMode by remember { mutableStateOf(SettingsManager.isAmoled(this@MainActivity)) }
+            DisposableEffect(Unit) {
+                val pref = SettingsManager.prefs(this@MainActivity)
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                    if (key == "amoled_mode") {
+                        isAmoledMode = SettingsManager.isAmoled(this@MainActivity)
+                    }
+                }
+                pref.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { pref.unregisterOnSharedPreferenceChangeListener(listener) }
+            }
+            val actualBackground = if (isAmoledMode) Color.Black else appTheme.background
+
             LaunchedEffect(Unit) {
                 db.collection("config").document("theme").addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) appTheme = ThemeConfig(Color(android.graphics.Color.parseColor(doc.getString("primary") ?: "#E50914")), Color(android.graphics.Color.parseColor(doc.getString("background") ?: "#0B0C10")), doc.getLong("fontSize")?.toInt() ?: 14, doc.getString("fontUrl") ?: "", doc.getString("bgImageUrl") ?: "") }
                 db.collection("config").document("maintenance").addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) { isMaintenanceMode = doc.getBoolean("active") ?: false; maintenanceMessage = doc.getString("message") ?: "We'll be back soon!" } }
@@ -345,7 +369,7 @@ val actualBackground = if (isAmoledMode) Color.Black else appTheme.background
                 var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_seen", false)) }
                 var appLanguage by remember { mutableStateOf(prefs.getString("app_language", "English") ?: "English") }; var kidsMode by remember { mutableStateOf(prefs.getBoolean("kids_mode", false)) }
                 var isBanned by remember { mutableStateOf(false) }
-                
+
                 LaunchedEffect(currentUser) { if (currentUser != null) db.collection("users").document(currentUser.uid).addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) isBanned = doc.getBoolean("isBanned") ?: false } else isBanned = false }
 
                 var isDeviceAllowed by remember { mutableStateOf<Boolean?>(null) }; var deviceLimitError by remember { mutableStateOf("") }
@@ -359,9 +383,9 @@ val actualBackground = if (isAmoledMode) Color.Black else appTheme.background
                             val vipExpiry = doc.getLong("homelandVipExpiry") ?: 0L; val maxAllowed = if (vipExpiry > now) 5 else 2
                             @Suppress("UNCHECKED_CAST") val activeDevices = (doc.get("activeDevices") as? Map<String, Long>)?.toMutableMap() ?: mutableMapOf()
                             activeDevices.entries.removeAll { it.value < thirtyDaysAgo }
-                            if (activeDevices.containsKey(deviceId)) { db.collection("users").document(currentUser.uid).update("activeDevices.$deviceId", now); isDeviceAllowed = true } 
+                            if (activeDevices.containsKey(deviceId)) { db.collection("users").document(currentUser.uid).update("activeDevices.$deviceId", now); isDeviceAllowed = true }
                             else { if (activeDevices.size < maxAllowed) { db.collection("users").document(currentUser.uid).update("activeDevices.$deviceId", now); isDeviceAllowed = true } else { isDeviceAllowed = false; deviceLimitError = "Your account is already active on $maxAllowed devices. The limit for ${if (vipExpiry > now) "VIP" else "Free"} users is $maxAllowed. Please log out from another device." } }
-                        } else isDeviceAllowed = true 
+                        } else isDeviceAllowed = true
                     }.addOnFailureListener { isDeviceAllowed = true }
                 }
 
@@ -452,9 +476,40 @@ fun BannedScreen(theme: ThemeConfig, onLogout: () -> Unit) {
     }
 }
 
+// 🔥 FIX #2: BIOMETRIC LOGIN — auto-prompts on app lock if enabled
 @Composable
 fun AppLockScreen(theme: ThemeConfig, savedPin: String, onUnlock: () -> Unit, onForgotPin: () -> Unit) {
     var inputPin by remember { mutableStateOf("") }; var errorMsg by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val biometricEnabled = remember { SettingsManager.isBiometric(context) }
+    var biometricAttempted by remember { mutableStateOf(false) }
+
+    fun triggerBiometric() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        try {
+            val bm = context.getSystemService(Context.BIOMETRIC_SERVICE) as? android.hardware.biometrics.BiometricManager ?: return
+            if (bm.canAuthenticate() != android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) return
+            val cancellation = android.os.CancellationSignal()
+            val prompt = android.hardware.biometrics.BiometricPrompt.Builder(context)
+                .setTitle("Unlock HOMELAND-APP")
+                .setSubtitle("Use biometric to unlock")
+                .setNegativeButton("Use PIN", context.mainExecutor) { _, _ -> }
+                .build()
+            prompt.authenticate(cancellation, context.mainExecutor, object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult) {
+                    onUnlock()
+                }
+            })
+        } catch (_: Exception) { }
+    }
+
+    LaunchedEffect(biometricEnabled) {
+        if (biometricEnabled && !biometricAttempted) {
+            biometricAttempted = true
+            triggerBiometric()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Brush.radialGradient(colors = listOf(Color(0xFF1A0002), Color(0xFF0B0C10)), radius = 1200f)), contentAlignment = Alignment.Center) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)), shape = RoundedCornerShape(32.dp), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)), modifier = Modifier.padding(24.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
@@ -469,6 +524,12 @@ fun AppLockScreen(theme: ThemeConfig, savedPin: String, onUnlock: () -> Unit, on
                                 Box(modifier = Modifier.size(70.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.05f)).border(1.dp, Color.White.copy(alpha = 0.1f), CircleShape).clickable { if (key == "DEL") { if (inputPin.isNotEmpty()) inputPin = inputPin.dropLast(1) } else { if (inputPin.length < 4) inputPin += key }; errorMsg = null; if (inputPin.length == 4) { if (inputPin == savedPin) onUnlock() else { errorMsg = "Incorrect PIN"; inputPin = "" } } }, contentAlignment = Alignment.Center) { if (key == "DEL") Icon(Icons.Default.Backspace, "Delete", tint = Color.White) else Text(key, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
                             } else Spacer(modifier = Modifier.size(70.dp))
                         }
+                    }
+                }
+                if (biometricEnabled) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    IconButton(onClick = { triggerBiometric() }, modifier = Modifier.size(60.dp).clip(CircleShape).background(theme.primary.copy(alpha = 0.15f)).border(1.dp, theme.primary, CircleShape)) {
+                        Icon(Icons.Default.Fingerprint, "Biometric", tint = theme.primary, modifier = Modifier.size(32.dp))
                     }
                 }
                 Spacer(Modifier.height(24.dp)); TextButton(onClick = onForgotPin) { Text("Forgot PIN? (Logs you out)", color = Color.Gray, fontSize = 12.sp) }
@@ -487,14 +548,13 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
     var showWifiWarning by remember { mutableStateOf(false) }; var pendingPlayMovie by remember { mutableStateOf<Movie?>(null) }
     var showAmbientMode by remember { mutableStateOf(false) }
 
-    // 🚨 HOISTED SCROLL STATES TO REMEMBER POSITION
     val homeGridState = rememberSaveable(saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     val moviesGridState = rememberSaveable(saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     val seriesGridState = rememberSaveable(saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     val tvGridState = rememberSaveable(saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) { androidx.compose.foundation.lazy.grid.LazyGridState() }
 
     LaunchedEffect(currentlyPlaying, isTv) { val activity = context as? Activity; if (activity != null && isTv && currentlyPlaying == null) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-    
+
     fun isOnWifi(): Boolean { val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager; val nc = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false; return nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) }
     fun tryPlay(movie: Movie) { if (wifiOnlyMode && !isOnWifi()) { pendingPlayMovie = movie; showWifiWarning = true } else currentlyPlaying = movie }
 
@@ -521,7 +581,16 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
     }
 
     LaunchedEffect(currentlyPlaying, selectedTab, tvSessionCode, showProfile) { if (tvSessionCode != null) db.collection("tv_sessions").document(tvSessionCode!!).update("status", if (currentlyPlaying != null) "playing" else "idle", "currentTitle", currentlyPlaying?.title ?: "", "currentTab", selectedTab, "lastSeen", System.currentTimeMillis()) }
-    LaunchedEffect(auth.currentUser) { auth.currentUser?.uid?.let { uid -> db.collection("users").document(uid).addSnapshotListener { doc, _ -> userVipExpiry = (doc?.getLong("homelandVipExpiry")) ?: 0L } } }
+
+    // 🔥 FIX #14: Firestore listener leak on account switch — store registration and remove on dispose
+    DisposableEffect(auth.currentUser) {
+        val uid = auth.currentUser?.uid
+        val reg: ListenerRegistration? = if (uid != null) {
+            db.collection("users").document(uid).addSnapshotListener { doc, _ -> userVipExpiry = (doc?.getLong("homelandVipExpiry")) ?: 0L }
+        } else null
+        onDispose { reg?.remove() }
+    }
+
     LaunchedEffect(Unit) { FirebaseMessaging.getInstance().subscribeToTopic("homeland_updates") }
 
     LaunchedEffect(deepLinkMovieId) {
@@ -608,25 +677,57 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
     }
 }
 
+// 🔥 FIX #3 (Home refresh), #4 (timestamp filter), #7 (hide 18+) all applied here.
+// NOTE: pagination removed — loads all movies, sorted by year descending client-side.
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(gridState: LazyGridState, theme: ThemeConfig, profileName: String, userVipExpiry: Long, kidsMode: Boolean, searchQuery: String, onDetails: (Movie) -> Unit, isMoviesTab: Boolean = false) {
-    val db = FirebaseFirestore.getInstance(); var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }; var featuredMovies by remember { mutableStateOf<List<Movie>>(emptyList()) }; var isLoading by remember { mutableStateOf(true) }; var selectedCategory by remember { mutableStateOf("All") }
-    var lastVisibleMovie by remember { mutableStateOf<com.google.firebase.firestore.DocumentSnapshot?>(null) }; var isFetchingMore by remember { mutableStateOf(false) }; val context = LocalContext.current
+    val db = FirebaseFirestore.getInstance()
+    var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var featuredMovies by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var selectedCategory by remember { mutableStateOf("All") }
+    val context = LocalContext.current
+    val isGlobal18 = SettingsManager.isGlobal18Filter(context)
 
-    fun loadMoreMovies() {
-        if (isFetchingMore || lastVisibleMovie == null) return; isFetchingMore = true
-        var query = db.collection("homeland_movies").orderBy("timestamp", Query.Direction.DESCENDING).limit(10); if (lastVisibleMovie != null) query = query.startAfter(lastVisibleMovie)
-        query.get().addOnSuccessListener { snap -> if (snap != null && !snap.isEmpty) { val newMovies = snap.documents.map { doc -> val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(ep["season"] as? String ?: "", ep["episode"] as? String ?: "", ep["url"] as? String ?: "", ep["subtitleUrl"] as? String ?: "") } ?: emptyList(); Movie(id = doc.id, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", category = doc.getString("category") ?: "", videoTag = doc.getString("videoTag") ?: "", year = doc.getString("year") ?: "", isVip = doc.getBoolean("isVip") ?: false, isFeatured = doc.getBoolean("isFeatured") ?: false, isAdult = doc.getBoolean("isAdult") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: "") }; movies = (movies + newMovies).distinctBy { it.id }; lastVisibleMovie = snap.documents.lastOrNull() }; isFetchingMore = false }.addOnFailureListener { isFetchingMore = false }
+    LaunchedEffect(Unit) {
+        db.collection("homeland_movies").addSnapshotListener { snap, error ->
+            if (error != null) {
+                Toast.makeText(context, "Firebase Error: ${error.message}", Toast.LENGTH_LONG).show()
+                isLoading = false
+                return@addSnapshotListener
+            }
+            if (snap != null) {
+                val fetchedMovies = snap.documents.map { doc ->
+                    val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep ->
+                        Episode(ep["season"] as? String ?: "", ep["episode"] as? String ?: "", ep["url"] as? String ?: "", ep["subtitleUrl"] as? String ?: "")
+                    } ?: emptyList()
+                    Movie(id = doc.id, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", category = doc.getString("category") ?: "", videoTag = doc.getString("videoTag") ?: "", year = doc.getString("year") ?: "", isVip = doc.getBoolean("isVip") ?: false, isFeatured = doc.getBoolean("isFeatured") ?: false, isAdult = doc.getBoolean("isAdult") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: "")
+                }.sortedByDescending { it.year.toIntOrNull() ?: 0 }
+                movies = fetchedMovies
+                if (featuredMovies.isEmpty()) {
+                    featuredMovies = fetchedMovies.filter { !kidsMode || !it.isAdult }.filter { it.isFeatured }.take(5)
+                    if (featuredMovies.isEmpty()) featuredMovies = fetchedMovies.filter { !kidsMode || !it.isAdult }.take(3)
+                }
+                isLoading = false
+            }
+        }
     }
 
-    LaunchedEffect(gridState) { snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }.distinctUntilChanged().collect { index -> if (index != null && index >= movies.size - 4) loadMoreMovies() } }
-LaunchedEffect(Unit) { db.collection("homeland_movies").orderBy("timestamp", Query.Direction.DESCENDING).limit(10).addSnapshotListener { snap, error -> if (error != null) { Toast.makeText(context, "Firebase Error: ${error.message}", Toast.LENGTH_LONG).show(); isLoading = false; return@addSnapshotListener }; if (snap != null && snap.documents.isNotEmpty()) { val fetchedMovies = snap.documents.map { doc -> val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(ep["season"] as? String ?: "", ep["episode"] as? String ?: "", ep["url"] as? String ?: "", ep["subtitleUrl"] as? String ?: "") } ?: emptyList(); Movie(id = doc.id, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", category = doc.getString("category") ?: "", videoTag = doc.getString("videoTag") ?: "", year = doc.getString("year") ?: "", isVip = doc.getBoolean("isVip") ?: false, isFeatured = doc.getBoolean("isFeatured") ?: false, isAdult = doc.getBoolean("isAdult") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: "") }; if (movies.isEmpty()) { movies = fetchedMovies; lastVisibleMovie = snap.documents.lastOrNull(); featuredMovies = fetchedMovies.filter { !kidsMode || !it.isAdult }.filter { it.isFeatured }.take(5); if (featuredMovies.isEmpty()) featuredMovies = fetchedMovies.filter { !kidsMode || !it.isAdult }.take(3) }; isLoading = false } } }
+    val filteredMovies by remember(movies, kidsMode, searchQuery, selectedCategory, isMoviesTab, isGlobal18) {
+        derivedStateOf {
+            movies.filter {
+                (!kidsMode || !it.isAdult) &&
+                !(isGlobal18 && it.isAdult) &&
+                it.title.contains(searchQuery, true) &&
+                (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) &&
+                (if (isMoviesTab) it.type != "TV Show" else true)
+            }
+        }
+    }
 
-val filteredMovies by remember(movies, kidsMode, searchQuery, selectedCategory, isMoviesTab) { derivedStateOf { movies.filter { (!kidsMode || !it.isAdult) && it.title.contains(searchQuery, true) && (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) && (if (isMoviesTab) it.type != "TV Show" else true) } } }
-
-if (isLoading && movies.isEmpty()) Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.primary) } 
-else {
+    if (isLoading && movies.isEmpty()) Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.primary) }
+    else {
         Column(modifier = Modifier.fillMaxSize()) {
             if (featuredMovies.isNotEmpty() && searchQuery.isEmpty() && selectedCategory == "All") {
                 val pagerState = rememberPagerState(pageCount = { featuredMovies.size })
@@ -651,10 +752,10 @@ else {
                 }
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) { items(movieCategories) { category -> FilterChip(selected = selectedCategory == category, onClick = { vibrate(context); selectedCategory = category }, label = { Text(category) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = theme.primary, selectedLabelColor = Color.White, containerColor = Color(0xFF15171E).copy(alpha = 0.6f), labelColor = Color.Gray), border = FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedCategory == category, borderColor = Color.White.copy(alpha = 0.1f), selectedBorderColor = Color.Transparent)) } }
-            LazyVerticalGrid(state = gridState, columns = GridCells.Fixed(2), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) { items(filteredMovies) { movie -> MovieCard(movie, theme, profileName, userVipExpiry, onDetails) }; if (isFetchingMore) { item(span = { GridItemSpan(maxLineSpan) }) { Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.primary, modifier = Modifier.size(24.dp)) } } } }
+            LazyVerticalGrid(state = gridState, columns = GridCells.Fixed(2), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) { items(filteredMovies) { movie -> MovieCard(movie, theme, profileName, userVipExpiry, onDetails) } }
         }
     }
-}       
+}
 
 @Composable
 fun ProfileSelectorScreen(theme: ThemeConfig, onProfileSelected: (String) -> Unit) {
@@ -684,7 +785,7 @@ fun DownloadsScreen(theme: ThemeConfig, onBack: () -> Unit, onPlay: (Movie) -> U
     Box(modifier = Modifier.fillMaxSize().background(Brush.radialGradient(colors = listOf(Color(0xFF1A0002), Color(0xFF0B0C10)), radius = 1200f))) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp).displayCutoutPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 16.dp)) { IconButton(onClick = onBack, modifier = Modifier.background(Color.White.copy(alpha = 0.1f), CircleShape)) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }; Spacer(Modifier.width(12.dp)); Text("My Downloads", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-            if (downloadedFiles.isEmpty()) { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.Default.Download, "Empty", tint = Color.DarkGray, modifier = Modifier.size(64.dp)); Spacer(Modifier.height(16.dp)); Text("No in-app downloads found.", color = Color.Gray, fontSize = 16.sp) } } } 
+            if (downloadedFiles.isEmpty()) { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.Default.Download, "Empty", tint = Color.DarkGray, modifier = Modifier.size(64.dp)); Spacer(Modifier.height(16.dp)); Text("No in-app downloads found.", color = Color.Gray, fontSize = 16.sp) } } }
             else { LazyColumn(modifier = Modifier.fillMaxSize()) { items(downloadedFiles) { file -> Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable { vibrate(context); onPlay(Movie(title = file.nameWithoutExtension, videoUrl = file.absolutePath)) }, colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))) { Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(modifier = Modifier.size(40.dp).clip(CircleShape).background(theme.primary.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Movie, "Movie", tint = theme.primary, modifier = Modifier.size(24.dp)) }; Spacer(Modifier.width(16.dp)); Column { Text(file.name, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text("${file.length() / (1024 * 1024)} MB", color = Color.Gray, fontSize = 12.sp) } } } } } }
         }
     }
@@ -729,41 +830,66 @@ fun VipCountdownCard(userVipExpiry: Long, theme: ThemeConfig) {
 fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, theme: ThemeConfig, savedPin: String?, wifiOnlyMode: Boolean = false, onWifiOnlyChanged: (Boolean) -> Unit = {}, appLanguage: String, onLanguageChanged: (String) -> Unit, kidsMode: Boolean, onKidsModeChanged: (Boolean) -> Unit, isTv: Boolean, tvSessionCode: String?, onLogout: () -> Unit, onSwitchProfile: () -> Unit, onPlay: (Movie) -> Unit, onBack: () -> Unit = {}) {
     var showMerch by remember { mutableStateOf(false) }
     var showTrivia by remember { mutableStateOf(false) }
-    var showPremiumName by remember { mutableStateOf(false) } 
+    var showPremiumName by remember { mutableStateOf(false) }
     var showStrangerMatch by remember { mutableStateOf(false) }
-    
-    // 🔥 ADDED DEVICE MANAGER STATE HERE
     var showDeviceManager by remember { mutableStateOf(false) }
-    
+
     val context = LocalContext.current; var showAdminPanel by remember { mutableStateOf(false) }; var showDownloads by remember { mutableStateOf(false) }; var showLanguageDialog by remember { mutableStateOf(false) }; var showTvRemoteDialog by remember { mutableStateOf(false) }; var couponCode by remember { mutableStateOf("") }; val isVip = userVipExpiry > System.currentTimeMillis(); var showPaymentDialog by remember { mutableStateOf(false) }
     var autoDownloadUsb by remember { mutableStateOf(context.getSharedPreferences("homeland_prefs", Context.MODE_PRIVATE).getBoolean("auto_usb_download", false)) }
     var socialLinks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(Unit) { FirebaseFirestore.getInstance().collection("config").document("social_links").addSnapshotListener { snapshot, _ -> if (snapshot != null && snapshot.exists()) socialLinks = mapOf("whatsapp" to (snapshot.getString("whatsapp") ?: ""), "telegram" to (snapshot.getString("telegram") ?: ""), "tiktok" to (snapshot.getString("tiktok") ?: ""), "twitter" to (snapshot.getString("twitter") ?: ""), "instagram" to (snapshot.getString("instagram") ?: "")) } }
     var showTvDialog by remember { mutableStateOf(false) }; var tvCodeInput by remember { mutableStateOf("") }; var showPinDialog by remember { mutableStateOf(false) }; var newPinInput by remember { mutableStateOf("") }; var showCouponDialog by remember { mutableStateOf(false) }; var showAdmin2faDialog by remember { mutableStateOf(false) }; var admin2faInput by remember { mutableStateOf("") }; var admin2faError by remember { mutableStateOf<String?>(null) }; var dbAdminPin by remember { mutableStateOf("123456") }
-    // 🔥 NEW SETTINGS STATES
-var isAmoled by remember { mutableStateOf(SettingsManager.isAmoled(context)) }
-var isIncognito by remember { mutableStateOf(SettingsManager.isIncognito(context)) }
-var isAutoPlay by remember { mutableStateOf(SettingsManager.isAutoPlay(context)) }
-var isGlobal18 by remember { mutableStateOf(SettingsManager.isGlobal18Filter(context)) }
-var serverRegion by remember { mutableStateOf(SettingsManager.getServerRegion(context)) }
-var showRegionDialog by remember { mutableStateOf(false) }
-var isUpdateAlerts by remember { mutableStateOf(SettingsManager.isUpdateAlerts(context)) }
-var isNewReleaseAlerts by remember { mutableStateOf(SettingsManager.isNewReleaseAlerts(context)) }
-var isPartyAlerts by remember { mutableStateOf(SettingsManager.isPartyAlerts(context)) }
-var isDownloadAlerts by remember { mutableStateOf(SettingsManager.isDownloadAlerts(context)) }
-var isBiometric by remember { mutableStateOf(SettingsManager.isBiometric(context)) }
+
+    var isAmoled by remember { mutableStateOf(SettingsManager.isAmoled(context)) }
+    var isIncognito by remember { mutableStateOf(SettingsManager.isIncognito(context)) }
+    var isAutoPlay by remember { mutableStateOf(SettingsManager.isAutoPlay(context)) }
+    var isGlobal18 by remember { mutableStateOf(SettingsManager.isGlobal18Filter(context)) }
+    var isUpdateAlerts by remember { mutableStateOf(SettingsManager.isUpdateAlerts(context)) }
+    var isNewReleaseAlerts by remember { mutableStateOf(SettingsManager.isNewReleaseAlerts(context)) }
+    var isPartyAlerts by remember { mutableStateOf(SettingsManager.isPartyAlerts(context)) }
+    var isDownloadAlerts by remember { mutableStateOf(SettingsManager.isDownloadAlerts(context)) }
+    var isBiometric by remember { mutableStateOf(SettingsManager.isBiometric(context)) }
     val prefs = remember { context.getSharedPreferences("homeland_prefs", Context.MODE_PRIVATE) }
     LaunchedEffect(Unit) { FirebaseFirestore.getInstance().collection("config").document("admin").addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) dbAdminPin = doc.getString("adminPin") ?: "123456" } }
 
     var profileHistory by remember { mutableStateOf<List<Pair<Movie, Float>>>(emptyList()) }
-    LaunchedEffect(profileName) { val uid = auth.currentUser?.uid ?: return@LaunchedEffect; val db = FirebaseFirestore.getInstance(); db.collection("users").document(uid).collection("history").whereEqualTo("profile", profileName).get().addOnSuccessListener { historySnap -> if (historySnap != null && !historySnap.isEmpty) { val historyMap = historySnap.documents.associate { val prog = it.getLong("progress") ?: 0L; val dur = it.getLong("duration") ?: 1L; it.id to (prog.toFloat() / dur.toFloat()) }; db.collection("homeland_movies").get().addOnSuccessListener { moviesSnap -> if (moviesSnap != null) { val tempList = moviesSnap.documents.mapNotNull { doc -> val mId = doc.id; if (historyMap.containsKey(mId)) { val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(season = ep["season"] as? String ?: "", episode = ep["episode"] as? String ?: "", url = ep["url"] as? String ?: "", subtitleUrl = ep["subtitleUrl"] as? String ?: "") } ?: emptyList(); val m = Movie(id = mId, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", isVip = doc.getBoolean("isVip") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: ""); Pair(m, historyMap[mId] ?: 0f) } else null }; profileHistory = tempList } } } } }
+    // 🔥 FIX #12: Continue Watching now updates live via snapshot listener
+    DisposableEffect(profileName) {
+        val uid = auth.currentUser?.uid
+        if (uid == null) return@DisposableEffect onDispose { }
+        val db = FirebaseFirestore.getInstance()
+        val reg = db.collection("users").document(uid).collection("history").whereEqualTo("profile", profileName).addSnapshotListener { historySnap, _ ->
+            if (historySnap != null && !historySnap.isEmpty) {
+                val historyMap = historySnap.documents.associate {
+                    val prog = it.getLong("progress") ?: 0L
+                    val dur = it.getLong("duration") ?: 1L
+                    it.id to (prog.toFloat() / dur.toFloat())
+                }
+                db.collection("homeland_movies").get().addOnSuccessListener { moviesSnap ->
+                    if (moviesSnap != null) {
+                        val tempList = moviesSnap.documents.mapNotNull { doc ->
+                            val mId = doc.id
+                            if (historyMap.containsKey(mId)) {
+                                val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(season = ep["season"] as? String ?: "", episode = ep["episode"] as? String ?: "", url = ep["url"] as? String ?: "", subtitleUrl = ep["subtitleUrl"] as? String ?: "") } ?: emptyList()
+                                val m = Movie(id = mId, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", isVip = doc.getBoolean("isVip") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: "")
+                                Pair(m, historyMap[mId] ?: 0f)
+                            } else null
+                        }
+                        profileHistory = tempList
+                    }
+                }
+            } else {
+                profileHistory = emptyList()
+            }
+        }
+        onDispose { reg.remove() }
+    }
 
     if (showPaymentDialog) PaymentDialog(userEmail = auth.currentUser?.email ?: "Unknown", onDismiss = { showPaymentDialog = false })
-    
-    // 🔥 ADDED DEVICE MANAGER NAVIGATION HERE
+
     if (showDeviceManager) DeviceManagerScreen(theme = theme, onBack = { showDeviceManager = false })
-    else if (showAdminPanel) AdminScreen(onBack = { showAdminPanel = false }) 
-    else if (showDownloads) DownloadsScreen(theme = theme, onBack = { showDownloads = false }, onPlay = onPlay) 
+    else if (showAdminPanel) AdminScreen(onBack = { showAdminPanel = false })
+    else if (showDownloads) DownloadsScreen(theme = theme, onBack = { showDownloads = false }, onPlay = onPlay)
     else if (showMerch) MerchStoreScreen(theme = theme, onBack = { showMerch = false })
     else {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -784,36 +910,37 @@ var isBiometric by remember { mutableStateOf(SettingsManager.isBiometric(context
                 Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E).copy(alpha = 0.7f)), shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))) {
                     Column {
                         SettingsRow(icon = Icons.Default.Lock, title = if (savedPin != null) "App Lock (Enabled)" else "Setup App Lock", onClick = { showPinDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-                        
-                        // 🔥 ADDED DEVICE MANAGER BUTTON HERE
+
                         SettingsRow(icon = Icons.Default.Devices, title = "Manage Active Devices", onClick = { showDeviceManager = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-                        
+
+                        // 🔥 FIX #7: Match with Stranger is now reachable
+                        SettingsRow(icon = Icons.Default.People, title = "Match with Stranger", onClick = { showStrangerMatch = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+
                         if (!isTv) { SettingsRow(icon = Icons.Default.SettingsRemote, title = "TV Remote Control", onClick = { showTvRemoteDialog = true }, iconTint = theme.primary, titleColor = theme.primary); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (isTv && tvSessionCode != null) { Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Cast, "TV Code", tint = Color(0xFF10B981), modifier = Modifier.size(22.dp)); Spacer(Modifier.width(16.dp)); Column(modifier = Modifier.weight(1f)) { Text("Your TV Control Code", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium); Text("Open the app on your phone to control this TV", color = Color.Gray, fontSize = 11.sp) }; Text(tvSessionCode.replaceFirst("(\\d{3})(\\d{3})".toRegex(), "$1 $2"), color = Color(0xFF10B981), fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp) }; HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         SettingsRow(icon = Icons.Default.Language, title = "${translate("lang", appLanguage)}: $appLanguage", onClick = { showLanguageDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                         SettingsRowWithSwitch(icon = Icons.Default.ChildCare, title = translate("kids", appLanguage), checked = kidsMode, onCheckedChange = onKidsModeChanged); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                         SettingsRowWithSwitch(icon = Icons.Default.Wifi, title = "Wi-Fi Only Streaming", checked = wifiOnlyMode, onCheckedChange = onWifiOnlyChanged); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-                        // 🔥 START NEW SETTINGS
-SettingsRowWithSwitch(icon = Icons.Default.PlayCircle, title = "Auto-Play Next Episode", checked = isAutoPlay, onCheckedChange = { isAutoPlay = it; SettingsManager.setAutoPlay(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-SettingsRowWithSwitch(icon = Icons.Default.VisibilityOff, title = "Incognito Mode (No History)", checked = isIncognito, onCheckedChange = { isIncognito = it; SettingsManager.setIncognito(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-SettingsRowWithSwitch(icon = Icons.Default.ChildCare, title = "Hide All 18+ Content", checked = isGlobal18, onCheckedChange = { isGlobal18 = it; SettingsManager.setGlobal18Filter(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-SettingsRowWithSwitch(icon = Icons.Default.Fingerprint, title = "Biometric Login", checked = isBiometric, onCheckedChange = { isBiometric = it; SettingsManager.setBiometric(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-SettingsRowWithSwitch(icon = Icons.Default.Brightness4, title = "AMOLED True Black", checked = isAmoled, onCheckedChange = { isAmoled = it; SettingsManager.setAmoled(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.PlayCircle, title = "Auto-Play Next Episode", checked = isAutoPlay, onCheckedChange = { isAutoPlay = it; SettingsManager.setAutoPlay(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.VisibilityOff, title = "Incognito Mode (No History)", checked = isIncognito, onCheckedChange = { isIncognito = it; SettingsManager.setIncognito(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.ChildCare, title = "Hide All 18+ Content", checked = isGlobal18, onCheckedChange = { isGlobal18 = it; SettingsManager.setGlobal18Filter(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.Fingerprint, title = "Biometric Login", checked = isBiometric, onCheckedChange = { isBiometric = it; SettingsManager.setBiometric(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.Brightness4, title = "AMOLED True Black", checked = isAmoled, onCheckedChange = { isAmoled = it; SettingsManager.setAmoled(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
-SettingsRowWithSwitch(icon = Icons.Default.Notifications, title = "New Release Alerts", checked = isNewReleaseAlerts, onCheckedChange = { isNewReleaseAlerts = it; SettingsManager.setNewReleaseAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-SettingsRowWithSwitch(icon = Icons.Default.Group, title = "Watch Party Alerts", checked = isPartyAlerts, onCheckedChange = { isPartyAlerts = it; SettingsManager.setPartyAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-SettingsRowWithSwitch(icon = Icons.Default.Download, title = "Download Alerts", checked = isDownloadAlerts, onCheckedChange = { isDownloadAlerts = it; SettingsManager.setDownloadAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-SettingsRowWithSwitch(icon = Icons.Default.SystemUpdate, title = "App Update Alerts", checked = isUpdateAlerts, onCheckedChange = { isUpdateAlerts = it; SettingsManager.setUpdateAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.Notifications, title = "New Release Alerts", checked = isNewReleaseAlerts, onCheckedChange = { isNewReleaseAlerts = it; SettingsManager.setNewReleaseAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.Group, title = "Watch Party Alerts", checked = isPartyAlerts, onCheckedChange = { isPartyAlerts = it; SettingsManager.setPartyAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.Download, title = "Download Alerts", checked = isDownloadAlerts, onCheckedChange = { isDownloadAlerts = it; SettingsManager.setDownloadAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        SettingsRowWithSwitch(icon = Icons.Default.SystemUpdate, title = "App Update Alerts", checked = isUpdateAlerts, onCheckedChange = { isUpdateAlerts = it; SettingsManager.setUpdateAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
-SettingsRow(icon = Icons.Default.Public, title = "Server Region: $serverRegion", onClick = { showRegionDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        // 🔥 Server Region toggle REMOVED — no consumer reads it. Ask me what it should do when ready.
 
-SettingsRow(icon = Icons.Default.Restore, title = "Reset App Settings", onClick = { 
-    SettingsManager.resetAllSettings(context)
-    Toast.makeText(context, "Settings reset to default", Toast.LENGTH_SHORT).show()
-    isAmoled = false; isIncognito = false; isAutoPlay = true; isGlobal18 = false; serverRegion = "Global"
-    isUpdateAlerts = true; isNewReleaseAlerts = true; isPartyAlerts = true; isDownloadAlerts = true; isBiometric = false
-}, iconTint = Color.Red, titleColor = Color.Red); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-// 🔥 END NEW SETTINGS
+                        SettingsRow(icon = Icons.Default.Restore, title = "Reset App Settings", onClick = {
+                            SettingsManager.resetAllSettings(context)
+                            Toast.makeText(context, "Settings reset to default", Toast.LENGTH_SHORT).show()
+                            isAmoled = false; isIncognito = false; isAutoPlay = true; isGlobal18 = false
+                            isUpdateAlerts = true; isNewReleaseAlerts = true; isPartyAlerts = true; isDownloadAlerts = true; isBiometric = false
+                        }, iconTint = Color.Red, titleColor = Color.Red); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+
                         if (isTv) { SettingsRowWithSwitch(icon = Icons.Default.Save, title = "Auto-Download to USB", checked = autoDownloadUsb, onCheckedChange = { autoDownloadUsb = it; prefs.edit().putBoolean("auto_usb_download", it).apply(); if (it) { val workRequest = OneTimeWorkRequestBuilder<UsbDownloadWorker>().build(); WorkManager.getInstance(context).enqueue(workRequest); Toast.makeText(context, "Downloading latest 5 movies to USB...", Toast.LENGTH_SHORT).show() } }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (!isVip) { SettingsRow(icon = Icons.Default.ConfirmationNumber, title = "Redeem Coupon", onClick = { showCouponDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (!isTv) { SettingsRow(icon = Icons.Default.ShoppingBag, title = "Merch Store", onClick = { showMerch = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
@@ -843,26 +970,6 @@ SettingsRow(icon = Icons.Default.Restore, title = "Reset App Settings", onClick 
 
     if (showTvRemoteDialog) TVRemoteConnectDialog(theme = theme, onDismiss = { showTvRemoteDialog = false })
     if (showLanguageDialog) AlertDialog(onDismissRequest = { showLanguageDialog = false }, title = { Text("Select Language", color = Color.White) }, text = { Column { listOf("English", "Luganda", "Lunyankole", "Arabic", "Chinese", "Japanese").forEach { lang -> Row(modifier = Modifier.fillMaxWidth().clickable { vibrate(context); onLanguageChanged(lang); showLanguageDialog = false }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = appLanguage == lang, onClick = { onLanguageChanged(lang); showLanguageDialog = false }, colors = RadioButtonDefaults.colors(selectedColor = theme.primary)); Text(lang, color = Color.White, fontSize = 16.sp) } } } }, confirmButton = { TextButton(onClick = { showLanguageDialog = false }) { Text("Close", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
-    if (showRegionDialog) AlertDialog(
-    onDismissRequest = { showRegionDialog = false }, 
-    title = { Text("Select Server Region", color = Color.White) }, 
-    text = { Column { listOf("Global", "Uganda", "Kenya", "USA", "Europe").forEach { region -> 
-        Row(modifier = Modifier.fillMaxWidth().clickable { 
-            serverRegion = region
-            SettingsManager.setServerRegion(context, region)
-            showRegionDialog = false 
-        }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { 
-            RadioButton(selected = serverRegion == region, onClick = { 
-                serverRegion = region
-                SettingsManager.setServerRegion(context, region)
-                showRegionDialog = false 
-            }, colors = RadioButtonDefaults.colors(selectedColor = theme.primary)); 
-            Text(region, color = Color.White, fontSize = 16.sp) 
-        } 
-    } } }, 
-    confirmButton = { TextButton(onClick = { showRegionDialog = false }) { Text("Close", color = Color.Gray) } }, 
-    containerColor = Color(0xFF15171E)
-)
     if (showAdmin2faDialog) AlertDialog(onDismissRequest = { showAdmin2faDialog = false; admin2faInput = ""; admin2faError = null }, title = { Text("Admin 2FA Security", color = Color.White) }, text = { Column { Text("Enter your 6-digit Admin PIN to access the control panel.", color = Color.Gray); Spacer(Modifier.height(8.dp)); OutlinedTextField(value = admin2faInput, onValueChange = { if (it.length <= 6) admin2faInput = it }, placeholder = { Text("6-digit PIN (Default: 123456)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)); if (admin2faError != null) { Spacer(Modifier.height(4.dp)); Text(admin2faError!!, color = Color.Red, fontSize = 12.sp) } } }, confirmButton = { Button(onClick = { if (admin2faInput == dbAdminPin) { showAdminPanel = true; showAdmin2faDialog = false; admin2faInput = ""; admin2faError = null } else { admin2faError = "Incorrect Admin PIN"; admin2faInput = "" } }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary), shape = RoundedCornerShape(50)) { Text("Unlock") } }, dismissButton = { TextButton(onClick = { showAdmin2faDialog = false; admin2faInput = ""; admin2faError = null }) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
     if (showCouponDialog) AlertDialog(onDismissRequest = { showCouponDialog = false }, title = { Text("Redeem Coupon", color = Color.White) }, text = { OutlinedTextField(value = couponCode, onValueChange = { couponCode = it }, placeholder = { Text("Enter Code") }, modifier = Modifier.fillMaxWidth(), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)) }, confirmButton = { Button(onClick = { val db = FirebaseFirestore.getInstance(); db.collection("homeland_coupons").whereEqualTo("code", couponCode.trim()).whereEqualTo("isUsed", false).get().addOnSuccessListener { snap -> if (!snap.isEmpty) { val doc = snap.documents[0]; val days = doc.getLong("days") ?: 7L; val uid = auth.currentUser?.uid ?: return@addOnSuccessListener; db.collection("users").document(uid).update("homelandVipExpiry", System.currentTimeMillis() + (days * 24 * 60 * 60 * 1000L)); db.collection("homeland_coupons").document(doc.id).update("isUsed", true); Toast.makeText(context, "Success! You are now VIP.", Toast.LENGTH_LONG).show(); couponCode = ""; showCouponDialog = false; onSwitchProfile() } else Toast.makeText(context, "Invalid or used code.", Toast.LENGTH_SHORT).show() } }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary), shape = RoundedCornerShape(50)) { Text("Redeem") } }, dismissButton = { TextButton(onClick = { showCouponDialog = false }) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
     if (showPinDialog) AlertDialog(onDismissRequest = { showPinDialog = false }, title = { Text(if (savedPin != null) "Remove App Lock" else "Setup App Lock", color = Color.White) }, text = { if (savedPin != null) Text("Are you sure you want to remove the PIN? Anyone can open the app.", color = Color.Gray) else Column { Text("Enter a 4-digit PIN. You will need this to open the app and watch 18+ content.", color = Color.Gray, fontSize = 13.sp); Spacer(Modifier.height(8.dp)); OutlinedTextField(value = newPinInput, onValueChange = { if (it.length <= 4) newPinInput = it }, placeholder = { Text("Enter 4-digit PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)) } }, confirmButton = { Button(onClick = { if (savedPin != null) { prefs.edit().remove("app_pin").apply(); Toast.makeText(context, "App Lock Removed", Toast.LENGTH_SHORT).show(); showPinDialog = false; onSwitchProfile() } else { if (newPinInput.length == 4) { prefs.edit().putString("app_pin", newPinInput).apply(); Toast.makeText(context, "App Lock Enabled!", Toast.LENGTH_SHORT).show(); showPinDialog = false; newPinInput = ""; onSwitchProfile() } else Toast.makeText(context, "PIN must be 4 digits", Toast.LENGTH_SHORT).show() } }, colors = ButtonDefaults.buttonColors(containerColor = if (savedPin != null) Color.Red else Color(0xFF25D366)), shape = RoundedCornerShape(50)) { Text(if (savedPin != null) "Remove" else "Save PIN") } }, dismissButton = { TextButton(onClick = { showPinDialog = false; newPinInput = "" }) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
@@ -872,7 +979,11 @@ SettingsRow(icon = Icons.Default.Restore, title = "Reset App Settings", onClick 
     }
     if (showTrivia) StealVipTriviaDialog(theme = theme, onDismiss = { showTrivia = false }, userUid = auth.currentUser?.uid ?: "")
     if (showPremiumName) PremiumUsernameDialog(theme = theme, onDismiss = { showPremiumName = false })
-    if (showStrangerMatch) StrangerMatchDialog(onDismiss = { showStrangerMatch = false }, onMatchFound = { code -> onPlay(Movie(title = "Stranger Match", partyCode = code, isHost = false)); showStrangerMatch = false })
+    // 🔥 FIX #7: Stranger Match dialog now passes a real Movie back
+    if (showStrangerMatch) StrangerMatchDialog(
+        onDismiss = { showStrangerMatch = false },
+        onMatchFound = { movie -> onPlay(movie); showStrangerMatch = false }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -929,16 +1040,12 @@ fun RemoteTabButton(icon: ImageVector, label: String, onClick: () -> Unit, theme
 fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> Unit, onPlay: (Movie) -> Unit, onBack: () -> Unit) {
     val isLocked = movie.isVip && userVipExpiry < System.currentTimeMillis(); val isVipUser = userVipExpiry > System.currentTimeMillis(); val isSeries = movie.episodes.isNotEmpty(); var selectedEpisode by remember { mutableStateOf<Episode?>(null) }; val context = LocalContext.current
     var showDownloadDialog by remember { mutableStateOf(false) }; var downloadUrlToUse by remember { mutableStateOf("") }; var downloadTitleToUse by remember { mutableStateOf("") }
-    
-    // 🔥 NEW VARIABLES FOR WATCH PARTY & STRANGER MATCH
     var showWatchPartyDialog by remember { mutableStateOf(false) }
     var partyCodeInput by remember { mutableStateOf("") }
-    var showStrangerDialog by remember { mutableStateOf(false) }
     var showDataAlert by remember { mutableStateOf(false) }
 
     if (showDownloadDialog) AlertDialog(onDismissRequest = { showDownloadDialog = false }, title = { Text("Download Options", color = Color.White) }, text = { Text("Where would you like to save this video?", color = Color.Gray) }, confirmButton = { Button(onClick = { downloadFile(context, downloadUrlToUse, "$downloadTitleToUse.mp4", saveToPublic = true); showDownloadDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)), shape = RoundedCornerShape(50)) { Text("Direct to Phone") } }, dismissButton = { Button(onClick = { downloadFile(context, downloadUrlToUse, "$downloadTitleToUse.mp4", saveToPublic = false); showDownloadDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray), shape = RoundedCornerShape(50)) { Text("In-App Download") } }, containerColor = Color(0xFF15171E))
 
-    // 🔥 IDEA 91: DATA ALERT
     if (showDataAlert) {
         AlertDialog(
             onDismissRequest = { showDataAlert = false },
@@ -956,28 +1063,26 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
             item { Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack, modifier = Modifier.background(Color.White.copy(alpha = 0.1f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.1f), CircleShape)) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }; Spacer(Modifier.width(12.dp)); Text("Details", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold) } }
             item { Spacer(modifier = Modifier.height(16.dp)); PosterImage(posterData = movie.poster, contentDescription = movie.title, modifier = Modifier.width(220.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(24.dp)).shadow(16.dp, RoundedCornerShape(24.dp), spotColor = Color.Black), contentScale = ContentScale.Crop); Spacer(modifier = Modifier.height(24.dp)) }
             item { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 24.dp)) { Text(movie.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center); Spacer(Modifier.height(8.dp)); Text("${movie.videoTag} • ${movie.year} • ${movie.category}", color = Color.LightGray, fontSize = 14.sp, textAlign = TextAlign.Center); if (movie.isAdult) { Spacer(Modifier.height(8.dp)); Box(modifier = Modifier.background(Color.Red.copy(alpha = 0.2f), RoundedCornerShape(8.dp)).border(1.dp, Color.Red, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 4.dp)) { Text("🔞 18+ Restricted", color = Color.Red, fontSize = 14.sp, fontWeight = FontWeight.Bold) } }; Spacer(Modifier.height(24.dp)) } }
-            
-            item { 
-                if (!isSeries) { 
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { 
-                        Button(onClick = { 
+
+            item {
+                if (!isSeries) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = {
                             vibrate(context, true)
-                            // 🔥 IDEA 91: DATA ALERT CHECK
                             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                             val isWifi = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
                             if (!isWifi) showDataAlert = true else onPlay(movie)
-                        }, modifier = Modifier.weight(1f).height(56.dp).shadow(12.dp, RoundedCornerShape(50), spotColor = Color.White, ambientColor = Color.White), colors = ButtonDefaults.buttonColors(containerColor = Color.White), shape = RoundedCornerShape(50)) { Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(8.dp)); Text(if (isLocked) "Unlock VIP" else "Play Now", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold) }; 
-                        Button(onClick = { if (isVipUser) { downloadUrlToUse = movie.videoUrl; downloadTitleToUse = movie.title; showDownloadDialog = true } else onShowVipModal() }, modifier = Modifier.height(56.dp).width(64.dp).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(50)), colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { Box(contentAlignment = Alignment.TopEnd) { Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.padding(top = 8.dp)); Box(modifier = Modifier.padding(4.dp).background(Color(0xFFE50914), RoundedCornerShape(4.dp)).padding(horizontal = 3.dp, vertical = 1.dp)) { Text("PRO", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Black) } } } 
-                        
-                        // 🔥 WATCH PARTY BUTTON
-                        Button(onClick = { showWatchPartyDialog = true }, modifier = Modifier.height(56.dp).width(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { 
-                            Icon(Icons.Default.Group, "Watch Party", tint = Color.White) 
+                        }, modifier = Modifier.weight(1f).height(56.dp).shadow(12.dp, RoundedCornerShape(50), spotColor = Color.White, ambientColor = Color.White), colors = ButtonDefaults.buttonColors(containerColor = Color.White), shape = RoundedCornerShape(50)) { Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(8.dp)); Text(if (isLocked) "Unlock VIP" else "Play Now", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold) };
+                        Button(onClick = { if (isVipUser) { downloadUrlToUse = movie.videoUrl; downloadTitleToUse = movie.title; showDownloadDialog = true } else onShowVipModal() }, modifier = Modifier.height(56.dp).width(64.dp).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(50)), colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { Box(contentAlignment = Alignment.TopEnd) { Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.padding(top = 8.dp)); Box(modifier = Modifier.padding(4.dp).background(Color(0xFFE50914), RoundedCornerShape(4.dp)).padding(horizontal = 3.dp, vertical = 1.dp)) { Text("PRO", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Black) } } }
+
+                        Button(onClick = { showWatchPartyDialog = true }, modifier = Modifier.height(56.dp).width(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) {
+                            Icon(Icons.Default.Group, "Watch Party", tint = Color.White)
                         }
-                    } 
-                }; 
-                Spacer(modifier = Modifier.height(32.dp)) 
+                    }
+                };
+                Spacer(modifier = Modifier.height(32.dp))
             }
-            
+
             if (isSeries) {
                 item { Text("Episodes", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) }
                 items(movie.episodes) { ep ->
@@ -990,7 +1095,7 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
         }
     }
 
-    // 🔥 WATCH PARTY DIALOG
+    // 🔥 Watch Party "Create New Party" now writes isPublic + movieUrl so Stranger Match can find it
     if (showWatchPartyDialog) {
         AlertDialog(
             onDismissRequest = { showWatchPartyDialog = false },
@@ -1002,22 +1107,30 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
                     Button(
                         onClick = {
                             val newCode = (100000..999999).random().toString()
+                            FirebaseFirestore.getInstance().collection("watch_parties").document(newCode).set(mapOf(
+                                "isPublic" to true,
+                                "movieUrl" to movie.videoUrl,
+                                "movieTitle" to movie.title,
+                                "isPlaying" to false,
+                                "position" to 0L,
+                                "timestamp" to System.currentTimeMillis()
+                            ))
                             showWatchPartyDialog = false
                             onPlay(movie.copy(partyCode = newCode, isHost = true))
-                        }, 
-                        modifier = Modifier.fillMaxWidth().height(50.dp), 
+                        },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
                         shape = RoundedCornerShape(12.dp)
                     ) { Text("Create New Party (Host)", fontWeight = FontWeight.Bold) }
-                    
-                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Spacer(Modifier.height(16.dp))
                     HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                    Spacer(modifier = Modifier.height(16.dp))
-                    
+                    Spacer(Modifier.height(16.dp))
+
                     OutlinedTextField(
-                        value = partyCodeInput, 
-                        onValueChange = { partyCodeInput = it }, 
-                        placeholder = { Text("Enter 6-digit code") }, 
+                        value = partyCodeInput,
+                        onValueChange = { partyCodeInput = it },
+                        placeholder = { Text("Enter 6-digit code") },
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
@@ -1026,12 +1139,12 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
             },
             confirmButton = {
                 Button(
-                    onClick = { 
+                    onClick = {
                         if (partyCodeInput.length == 6) {
                             showWatchPartyDialog = false
                             onPlay(movie.copy(partyCode = partyCodeInput, isHost = false))
                         }
-                    }, 
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
                     shape = RoundedCornerShape(50)
                 ) { Text("Join Party") }
@@ -1042,19 +1155,17 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
             containerColor = Color(0xFF15171E)
         )
     }
-    
-    // 🔥 IDEA 20: STRANGER MATCH DIALOG
-    if (showStrangerDialog) {
-        StrangerMatchDialog(onDismiss = { showStrangerDialog = false }, onMatchFound = { code -> onPlay(movie.copy(partyCode = code, isHost = false)); showStrangerDialog = false })
-    }
 }
 
 @Composable
 fun MoviesScreen(gridState: LazyGridState, theme: ThemeConfig, profileName: String, userVipExpiry: Long, kidsMode: Boolean, searchQuery: String, onDetails: (Movie) -> Unit) {
     val db = FirebaseFirestore.getInstance(); var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }; var isLoading by remember { mutableStateOf(true) }; var selectedCategory by remember { mutableStateOf("All") }
+    val context = LocalContext.current
+    val isGlobal18 = SettingsManager.isGlobal18Filter(context)
+
     LaunchedEffect(Unit) { db.collection("homeland_movies").addSnapshotListener { snap, _ -> if (snap != null) { movies = snap.documents.mapNotNull { doc -> val type = doc.getString("type") ?: ""; if (type == "TV Show") return@mapNotNull null; val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(ep["season"] as? String ?: "", ep["episode"] as? String ?: "", ep["url"] as? String ?: "", ep["subtitleUrl"] as? String ?: "") } ?: emptyList(); Movie(id = doc.id, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", category = doc.getString("category") ?: "", videoTag = doc.getString("videoTag") ?: "", year = doc.getString("year") ?: "", isVip = doc.getBoolean("isVip") ?: false, isAdult = doc.getBoolean("isAdult") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: "") }; isLoading = false } } }
 
-    val filteredMovies by remember(movies, kidsMode, searchQuery, selectedCategory) { derivedStateOf { movies.filter { (!kidsMode || !it.isAdult) && it.title.contains(searchQuery, true) && (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) } } }
+    val filteredMovies by remember(movies, kidsMode, searchQuery, selectedCategory, isGlobal18) { derivedStateOf { movies.filter { (!kidsMode || !it.isAdult) && !(isGlobal18 && it.isAdult) && it.title.contains(searchQuery, true) && (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) } } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(modifier = Modifier.size(32.dp).background(theme.primary, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Movie, null, tint = Color.White, modifier = Modifier.size(20.dp)) }; Spacer(Modifier.width(12.dp)); Text("All Movies", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
@@ -1075,16 +1186,30 @@ fun MovieCard(movie: Movie, theme: ThemeConfig, profileName: String, userVipExpi
         Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) { Text(text = movie.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp); Spacer(Modifier.height(3.dp)); Text(text = "${movie.videoTag} • ${movie.year}", color = if (movie.isVip) Color(0xFFFCDC04) else Color.LightGray, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         if (isLocked) Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Lock, "Locked", tint = Color(0xFFFCDC04), modifier = Modifier.size(32.dp)) }
         if (movie.isAdult) Box(modifier = Modifier.align(Alignment.TopStart).padding(6.dp).background(Color.Red, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 2.dp)) { Text("18+", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black) }
-        IconButton(onClick = { if (uid != null) { vibrate(context, true); val dbRef = db.collection("users").document(uid); if (isFav) dbRef.update("favorites.$profileName", FieldValue.arrayRemove(movie.id)) else dbRef.update("favorites.$profileName", FieldValue.arrayUnion(movie.id)); isFav = !isFav } }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) { Icon(imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Fav", tint = if (isFav) theme.primary else Color.White) }
+        // 🔥 FIX #13: Favorites first-tap now falls back to set(merge) if update fails (missing map field)
+        IconButton(onClick = {
+            if (uid != null) {
+                vibrate(context, true)
+                val dbRef = db.collection("users").document(uid)
+                val fieldValue = if (isFav) FieldValue.arrayRemove(movie.id) else FieldValue.arrayUnion(movie.id)
+                dbRef.update("favorites.$profileName", fieldValue).addOnFailureListener {
+                    dbRef.set(mapOf("favorites" to mapOf(profileName to fieldValue)), SetOptions.merge())
+                }
+                isFav = !isFav
+            }
+        }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) { Icon(imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Fav", tint = if (isFav) theme.primary else Color.White) }
     }
 }
 
 @Composable
 fun SeriesScreen(gridState: LazyGridState, theme: ThemeConfig, profileName: String, userVipExpiry: Long, kidsMode: Boolean, searchQuery: String, onDetails: (Movie) -> Unit) {
     val db = FirebaseFirestore.getInstance(); var series by remember { mutableStateOf<List<Movie>>(emptyList()) }; var isLoading by remember { mutableStateOf(true) }; var selectedCategory by remember { mutableStateOf("All") }
+    val context = LocalContext.current
+    val isGlobal18 = SettingsManager.isGlobal18Filter(context)
+
     LaunchedEffect(Unit) { db.collection("homeland_movies").whereEqualTo("type", "TV Show").addSnapshotListener { snap, _ -> if (snap != null) { series = snap.documents.map { doc -> val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(ep["season"] as? String ?: "", ep["episode"] as? String ?: "", ep["url"] as? String ?: "", ep["subtitleUrl"] as? String ?: "") } ?: emptyList(); Movie(id = doc.id, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", category = doc.getString("category") ?: "", videoTag = doc.getString("videoTag") ?: "", year = doc.getString("year") ?: "", isVip = doc.getBoolean("isVip") ?: false, isAdult = doc.getBoolean("isAdult") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: "") }; isLoading = false } } }
 
-    val filteredSeries by remember(series, kidsMode, searchQuery, selectedCategory) { derivedStateOf { series.filter { (!kidsMode || !it.isAdult) && it.title.contains(searchQuery, true) && (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) } } }
+    val filteredSeries by remember(series, kidsMode, searchQuery, selectedCategory, isGlobal18) { derivedStateOf { series.filter { (!kidsMode || !it.isAdult) && !(isGlobal18 && it.isAdult) && it.title.contains(searchQuery, true) && (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) } } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Box(modifier = Modifier.size(32.dp).background(theme.primary, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.VideoLibrary, null, tint = Color.White, modifier = Modifier.size(20.dp)) }; Spacer(Modifier.width(12.dp)); Text("TV Shows & Series", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
@@ -1099,94 +1224,90 @@ fun SeriesScreen(gridState: LazyGridState, theme: ThemeConfig, profileName: Stri
 fun TvLiveScreen(gridState: LazyGridState, theme: ThemeConfig, userVipExpiry: Long, kidsMode: Boolean, searchQuery: String, onPlayMedia: (Movie) -> Unit) {
     val db = FirebaseFirestore.getInstance()
     var channels by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
-    
-    // 🔥 FIX: Use rememberSaveable so the selected category doesn't reset
-    var selectedCategory by rememberSaveable { mutableStateOf("All") } 
+    var selectedCategory by rememberSaveable { mutableStateOf("All") }
     val context = LocalContext.current
-    
-    DisposableEffect(Unit) { 
-        val listener = db.collection("homeland_tv").orderBy("name", Query.Direction.ASCENDING).addSnapshotListener { snapshot, _ -> 
-            if (snapshot != null) { 
-                channels = snapshot.documents.mapNotNull { doc -> 
+
+    DisposableEffect(Unit) {
+        val listener = db.collection("homeland_tv").orderBy("name", Query.Direction.ASCENDING).addSnapshotListener { snapshot, _ ->
+            if (snapshot != null) {
+                channels = snapshot.documents.mapNotNull { doc ->
                     TvChannel(
-                        id = doc.id, 
-                        name = doc.getString("name") ?: "", 
-                        logo = doc.getString("logo") ?: "", 
-                        streamUrl = doc.getString("streamUrl") ?: "", 
-                        category = doc.getString("category") ?: "General", 
-                        isVip = doc.getBoolean("isVip") ?: false, 
+                        id = doc.id,
+                        name = doc.getString("name") ?: "",
+                        logo = doc.getString("logo") ?: "",
+                        streamUrl = doc.getString("streamUrl") ?: "",
+                        category = doc.getString("category") ?: "General",
+                        isVip = doc.getBoolean("isVip") ?: false,
                         isFeatured = doc.getBoolean("isFeatured") ?: false
-                    ) 
-                } 
-            } 
-        }; 
-        onDispose { listener.remove() } 
+                    )
+                }
+            }
+        }
+        onDispose { listener.remove() }
     }
 
-    // 🔥 FIX: Dynamically generate categories from the database instead of hardcoded list
     val availableCategories by remember(channels) {
         derivedStateOf {
             listOf("All") + channels.map { it.category.trim() }.filter { it.isNotBlank() }.distinct().sorted()
         }
     }
 
-    val filteredChannels by remember(channels, kidsMode, searchQuery, selectedCategory) { 
-        derivedStateOf { 
-            channels.filter { channel -> 
-                (if (kidsMode) channel.category.trim().equals("Kids", true) || channel.category.trim().equals("Animation", true) else true) 
-                && channel.name.contains(searchQuery, true) 
-                && (selectedCategory == "All" || channel.category.trim().equals(selectedCategory.trim(), ignoreCase = true)) 
-            } 
-        } 
+    val filteredChannels by remember(channels, kidsMode, searchQuery, selectedCategory) {
+        derivedStateOf {
+            channels.filter { channel ->
+                (if (kidsMode) channel.category.trim().equals("Kids", true) || channel.category.trim().equals("Animation", true) else true)
+                && channel.name.contains(searchQuery, true)
+                && (selectedCategory == "All" || channel.category.trim().equals(selectedCategory.trim(), ignoreCase = true))
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         val featuredChannels = filteredChannels.filter { it.isFeatured }.take(4)
         val displayFeatured = if (featuredChannels.isNotEmpty()) featuredChannels else filteredChannels.take(4)
-        
+
         if (displayFeatured.isNotEmpty() && searchQuery.isEmpty() && selectedCategory == "All") {
             Text("Featured Channels", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp))
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(displayFeatured) { channel ->
                     Box(modifier = Modifier.width(220.dp).height(125.dp).clip(RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(20.dp)).clickable { vibrate(context); onPlayMedia(Movie(title = channel.name, videoUrl = channel.streamUrl, isVip = channel.isVip)) }) {
-                        SubcomposeAsyncImage(model = ImageRequest.Builder(LocalContext.current).data(channel.logo).crossfade(true).build(), contentDescription = channel.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), loading = { ShimmerBox(modifier = Modifier.fillMaxSize()) }); 
+                        SubcomposeAsyncImage(model = ImageRequest.Builder(LocalContext.current).data(channel.logo).crossfade(true).build(), contentDescription = channel.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), loading = { ShimmerBox(modifier = Modifier.fillMaxSize()) });
                         Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f), Color.Black))))
-                        Column(modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)) { 
-                            Text(channel.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold); 
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.5f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) { 
-                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.Red)); 
-                                Spacer(Modifier.width(4.dp)); 
-                                Text("LIVE", color = Color.Red, fontSize = 10.sp, fontWeight = FontWeight.Bold) 
-                            } 
+                        Column(modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                            Text(channel.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold);
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.5f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.Red));
+                                Spacer(Modifier.width(4.dp));
+                                Text("LIVE", color = Color.Red, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
             }
         }
-        
-        // 🔥 FIX: Use the dynamic categories list here
-        LazyRow(contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { 
-            items(availableCategories) { category -> 
+
+        LazyRow(contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(availableCategories) { category ->
                 FilterChip(
-                    selected = selectedCategory == category, 
-                    onClick = { vibrate(context); selectedCategory = category }, 
-                    label = { Text(category) }, 
+                    selected = selectedCategory == category,
+                    onClick = { vibrate(context); selectedCategory = category },
+                    label = { Text(category) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = theme.primary, 
-                        selectedLabelColor = Color.White, 
-                        containerColor = Color(0xFF15171E).copy(alpha = 0.6f), 
+                        selectedContainerColor = theme.primary,
+                        selectedLabelColor = Color.White,
+                        containerColor = Color(0xFF15171E).copy(alpha = 0.6f),
                         labelColor = Color.Gray
-                    ), 
+                    ),
                     border = FilterChipDefaults.filterChipBorder(
-                        enabled = true, 
-                        selected = selectedCategory == category, 
-                        borderColor = Color.White.copy(alpha = 0.1f), 
+                        enabled = true,
+                        selected = selectedCategory == category,
+                        borderColor = Color.White.copy(alpha = 0.1f),
                         selectedBorderColor = Color.Transparent
                     )
-                ) 
-            } 
+                )
+            }
         }
-        
+
         LazyVerticalGrid(state = gridState, columns = GridCells.Adaptive(160.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             items(filteredChannels) { channel ->
                 val isLocked = channel.isVip && userVipExpiry < System.currentTimeMillis()
@@ -1196,12 +1317,12 @@ fun TvLiveScreen(gridState: LazyGridState, theme: ThemeConfig, userVipExpiry: Lo
                         SubcomposeAsyncImage(model = ImageRequest.Builder(LocalContext.current).data(channel.logo).crossfade(true).build(), contentDescription = channel.name, contentScale = ContentScale.Fit, modifier = Modifier.size(80.dp).clip(RoundedCornerShape(16.dp)).shadow(4.dp, RoundedCornerShape(16.dp)), loading = { ShimmerBox(modifier = Modifier.fillMaxSize()) }, error = { Box(modifier = Modifier.fillMaxSize().background(Color(0xFF15171E)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Tv, null, tint = Color.Gray) } })
                         Spacer(Modifier.height(12.dp))
                         Text(channel.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.4f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp)) { 
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.4f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp)) {
                             val infiniteTransition = rememberInfiniteTransition(label = "blink")
                             val alpha by infiniteTransition.animateFloat(initialValue = 1f, targetValue = 0.2f, animationSpec = infiniteRepeatable(animation = tween(1000), repeatMode = RepeatMode.Reverse), label = "alpha")
                             Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.Red.copy(alpha = alpha)))
                             Spacer(Modifier.width(4.dp))
-                            Text("LIVE", color = Color.Red.copy(alpha = alpha), fontSize = 10.sp, fontWeight = FontWeight.Bold) 
+                            Text("LIVE", color = Color.Red.copy(alpha = alpha), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     if (isLocked) Box(modifier = Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Lock, "Locked", tint = Color(0xFFFCDC04), modifier = Modifier.size(32.dp)) }
@@ -1211,14 +1332,13 @@ fun TvLiveScreen(gridState: LazyGridState, theme: ThemeConfig, userVipExpiry: Lo
     }
 }
 
-// 🔥 IDEA 49: MERCH STORE
 @Composable
 fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
     val context = LocalContext.current
     val db = FirebaseFirestore.getInstance()
     var merchItems by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
-    
+
     var selectedItemToBuy by remember { mutableStateOf<Map<String, Any>?>(null) }
     var showOrderDialog by remember { mutableStateOf(false) }
     var phoneInput by remember { mutableStateOf("") }
@@ -1228,7 +1348,6 @@ fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         db.collection("homeland_merch").addSnapshotListener { snap, _ ->
             if (snap != null) {
-                // Sort so out-of-stock items go to the bottom
                 merchItems = snap.documents.map { it.data ?: emptyMap() }
                     .sortedByDescending { it["inStock"] as? Boolean ?: true }
             }
@@ -1246,16 +1365,16 @@ fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
                     Text("Price: UGX ${selectedItemToBuy!!["priceUgx"]}", color = Color.White)
                     Spacer(Modifier.height(16.dp))
                     OutlinedTextField(
-                        value = phoneInput, 
-                        onValueChange = { phoneInput = it }, 
+                        value = phoneInput,
+                        onValueChange = { phoneInput = it },
                         placeholder = { Text("Phone Number for delivery") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = addressInput, 
-                        onValueChange = { addressInput = it }, 
+                        value = addressInput,
+                        onValueChange = { addressInput = it },
                         placeholder = { Text("Delivery Address") },
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
                     )
@@ -1299,14 +1418,14 @@ fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
     }
 
     Column(modifier = Modifier.fillMaxSize().background(theme.background).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { 
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }; 
-            Text("Homeland Merch", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) 
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) };
+            Text("Homeland Merch", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(16.dp))
         Text("Support the app and get exclusive gear delivered to you!", color = Color.Gray)
         Spacer(Modifier.height(24.dp))
-        
+
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.primary) }
         } else if (merchItems.isEmpty()) {
@@ -1315,41 +1434,35 @@ fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(merchItems) { item ->
                     val isInStock = item["inStock"] as? Boolean ?: true
-                    
+
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF15171E)), shape = RoundedCornerShape(16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            
-                            // Image Placeholder
-                            Box(modifier = Modifier.size(80.dp).background(Color.DarkGray, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { 
-                                Icon(Icons.Default.ShoppingBag, null, tint = Color.White) 
+                            Box(modifier = Modifier.size(80.dp).background(Color.DarkGray, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.ShoppingBag, null, tint = Color.White)
                             }
-                            
                             Spacer(modifier = Modifier.width(16.dp))
-                            
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item["name"] as? String ?: "Unknown Item", color = Color.White, fontWeight = FontWeight.Bold)
                                 Text("UGX ${item["priceUgx"]}", color = Color(0xFFFCDC04), fontWeight = FontWeight.Bold)
-                                
                                 if (!isInStock) {
                                     Spacer(Modifier.height(4.dp))
                                     Text("SOLD OUT", color = Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Black)
                                 }
                             }
-                            
                             Button(
-                                onClick = { 
+                                onClick = {
                                     if (isInStock) {
                                         selectedItemToBuy = item
-                                        showOrderDialog = true 
+                                        showOrderDialog = true
                                     }
-                                }, 
+                                },
                                 enabled = isInStock,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isInStock) theme.primary else Color.DarkGray,
                                     disabledContainerColor = Color.DarkGray
                                 )
-                            ) { 
-                                Text(if (isInStock) "Buy Now" else "Sold Out", color = if(isInStock) Color.White else Color.Gray) 
+                            ) {
+                                Text(if (isInStock) "Buy Now" else "Sold Out", color = if(isInStock) Color.White else Color.Gray)
                             }
                         }
                     }
@@ -1359,25 +1472,72 @@ fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
     }
 }
 
-// 🔥 IDEA 20: WATCH WITH A STRANGER DIALOG
+// 🔥 FIX #7: Stranger Match now works — finds a public party or creates one from a featured movie.
 @Composable
-fun StrangerMatchDialog(onDismiss: () -> Unit, onMatchFound: (String) -> Unit) {
+fun StrangerMatchDialog(onDismiss: () -> Unit, onMatchFound: (Movie) -> Unit) {
     val db = FirebaseFirestore.getInstance()
-    var isSearching by remember { mutableStateOf(true) }
+
     LaunchedEffect(Unit) {
         db.collection("watch_parties").whereEqualTo("isPublic", true).limit(1).get().addOnSuccessListener { snap ->
-            if (!snap.isEmpty) { onMatchFound(snap.documents[0].id) } 
-            else { val newCode = (100000..999999).random().toString(); db.collection("watch_parties").document(newCode).set(mapOf("isPublic" to true, "movieUrl" to "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8")); onMatchFound(newCode) }
-            isSearching = false
+            if (!snap.isEmpty) {
+                val doc = snap.documents[0]
+                val movieUrl = doc.getString("movieUrl") ?: ""
+                val movieTitle = doc.getString("movieTitle") ?: "Stranger Match"
+                if (movieUrl.isNotBlank()) {
+                    onMatchFound(Movie(title = movieTitle, videoUrl = movieUrl, partyCode = doc.id, isHost = false))
+                } else {
+                    onDismiss()
+                }
+            } else {
+                db.collection("homeland_movies").whereEqualTo("isFeatured", true).limit(1).get().addOnSuccessListener { movieSnap ->
+                    val movieDoc = if (!movieSnap.isEmpty) movieSnap.documents[0] else null
+                    if (movieDoc == null) {
+                        db.collection("homeland_movies").limit(1).get().addOnSuccessListener { anySnap ->
+                            val fallbackDoc = if (!anySnap.isEmpty) anySnap.documents[0] else null
+                            if (fallbackDoc == null) { onDismiss() } else {
+                                createAndJoin(fallbackDoc.id, fallbackDoc.getString("videoUrl") ?: "", fallbackDoc.getString("title") ?: "Movie", db, onMatchFound)
+                            }
+                        }
+                        return@addOnSuccessListener
+                    }
+                    createAndJoin(movieDoc.id, movieDoc.getString("videoUrl") ?: "", movieDoc.getString("title") ?: "Movie", db, onMatchFound)
+                }
+            }
         }
     }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Matching...", color = Color.White) }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { CircularProgressIndicator(color = Color(0xFF3B82F6)); Spacer(Modifier.height(16.dp)); Text("Finding someone to watch with...", color = Color.Gray) } }, confirmButton = {}, containerColor = Color(0xFF15171E))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Matching...", color = Color.White) },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                CircularProgressIndicator(color = Color(0xFF3B82F6))
+                Spacer(Modifier.height(16.dp))
+                Text("Finding someone to watch with...", color = Color.Gray)
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color.Gray) } },
+        containerColor = Color(0xFF15171E)
+    )
 }
 
-// 🔥 IDEA 26: STEAL VIP TRIVIA
+private fun createAndJoin(movieId: String, videoUrl: String, movieTitle: String, db: FirebaseFirestore, onMatchFound: (Movie) -> Unit) {
+    val newCode = (100000..999999).random().toString()
+    db.collection("watch_parties").document(newCode).set(mapOf(
+        "isPublic" to true,
+        "movieUrl" to videoUrl,
+        "movieTitle" to movieTitle,
+        "isPlaying" to false,
+        "position" to 0L,
+        "timestamp" to System.currentTimeMillis()
+    ))
+    onMatchFound(Movie(id = movieId, title = movieTitle, videoUrl = videoUrl, partyCode = newCode, isHost = true))
+}
+
 @Composable
 fun StealVipTriviaDialog(theme: ThemeConfig, onDismiss: () -> Unit, userUid: String) {
-    val context = LocalContext.current // 🔥 FIX: Extract context here
+    val context = LocalContext.current
     var question by remember { mutableStateOf("Which movie features a blue alien on Pandora?") }
     var options by remember { mutableStateOf(listOf("Avatar", "Star Wars", "Guardians")) }
     AlertDialog(
@@ -1387,15 +1547,65 @@ fun StealVipTriviaDialog(theme: ThemeConfig, onDismiss: () -> Unit, userUid: Str
     )
 }
 
-// 🔥 IDEA 45: PREMIUM USERNAME
+// 🔥 FIX #3: Premium Username now actually saves to Firestore + checks uniqueness
 @Composable
 fun PremiumUsernameDialog(theme: ThemeConfig, onDismiss: () -> Unit) {
-    val context = LocalContext.current // 🔥 FIX: Extract context here
+    val context = LocalContext.current
     var username by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Claim Premium Username", color = Color.White) }, text = { Column { Text("Cost: 500 Coins", color = Color(0xFFFCDC04)); OutlinedTextField(value = username, onValueChange = { username = it }, placeholder = { Text("@king_junior") }) } }, confirmButton = { Button(onClick = { Toast.makeText(context, "Username claimed!", Toast.LENGTH_SHORT).show(); onDismiss() }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary)) { Text("Claim") } }, containerColor = Color(0xFF15171E))
+    var isChecking by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Claim Premium Username", color = Color.White) },
+        text = {
+            Column {
+                Text("Cost: 500 Coins", color = Color(0xFFFCDC04))
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it.filter { c -> c.isLetterOrDigit() || c == '_' }.take(20) },
+                    placeholder = { Text("@king_junior") },
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("3-20 characters. Letters, numbers, underscore.", color = Color.Gray, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val uid = FirebaseAuth.getInstance().currentUser?.uid
+                    if (uid == null) { Toast.makeText(context, "Not logged in", Toast.LENGTH_SHORT).show(); return@Button }
+                    if (username.length < 3) { Toast.makeText(context, "Username too short (min 3)", Toast.LENGTH_SHORT).show(); return@Button }
+                    isChecking = true
+                    val db = FirebaseFirestore.getInstance()
+                    val key = username.lowercase()
+                    db.collection("premium_usernames").document(key).get().addOnSuccessListener { existing ->
+                        if (existing.exists()) {
+                            isChecking = false
+                            Toast.makeText(context, "Username already taken", Toast.LENGTH_SHORT).show()
+                        } else {
+                            db.collection("premium_usernames").document(key).set(mapOf("uid" to uid, "username" to username, "claimedAt" to System.currentTimeMillis()))
+                            db.collection("users").document(uid).update("premiumUsername", username)
+                            isChecking = false
+                            Toast.makeText(context, "Username claimed!", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }
+                    }.addOnFailureListener {
+                        isChecking = false
+                        Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                enabled = !isChecking,
+                colors = ButtonDefaults.buttonColors(containerColor = theme.primary)
+            ) {
+                if (isChecking) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp)) else Text("Claim")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color.Gray) } },
+        containerColor = Color(0xFF15171E)
+    )
 }
 
-// 🔥 IDEA 73: AMBIENT MODE (For TV)
 @Composable
 fun AmbientModeTV(theme: ThemeConfig) {
     var currentImage by remember { mutableStateOf(0) }
