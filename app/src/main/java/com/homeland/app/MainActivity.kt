@@ -295,7 +295,6 @@ fun PaymentDialog(userEmail: String, onDismiss: () -> Unit) {
                         if (tidInput.isNotBlank() && selectedPlan != null) {
                             isLoading = true
                             val db = FirebaseFirestore.getInstance()
-                            // 🔥 FIX #15: Prevent duplicate pending submissions
                             db.collection("payment_requests").whereEqualTo("email", userEmail).whereEqualTo("status", "pending").get().addOnSuccessListener { existing ->
                                 if (!existing.isEmpty) {
                                     isLoading = false
@@ -341,7 +340,6 @@ class MainActivity : ComponentActivity(), ImageLoaderFactory {
             val db = FirebaseFirestore.getInstance()
             var appTheme by remember { mutableStateOf(ThemeConfig()) }; var isMaintenanceMode by remember { mutableStateOf(false) }; var maintenanceMessage by remember { mutableStateOf("We'll be back soon!") }
 
-            // 🔥 FIX #6: AMOLED is now reactive — toggle works immediately, no restart needed
             var isAmoledMode by remember { mutableStateOf(SettingsManager.isAmoled(this@MainActivity)) }
             DisposableEffect(Unit) {
                 val pref = SettingsManager.prefs(this@MainActivity)
@@ -476,7 +474,6 @@ fun BannedScreen(theme: ThemeConfig, onLogout: () -> Unit) {
     }
 }
 
-// 🔥 FIX #2: BIOMETRIC LOGIN — auto-prompts on app lock if enabled
 @Composable
 fun AppLockScreen(theme: ThemeConfig, savedPin: String, onUnlock: () -> Unit, onForgotPin: () -> Unit) {
     var inputPin by remember { mutableStateOf("") }; var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -532,7 +529,7 @@ fun AppLockScreen(theme: ThemeConfig, savedPin: String, onUnlock: () -> Unit, on
                         Icon(Icons.Default.Fingerprint, "Biometric", tint = theme.primary, modifier = Modifier.size(32.dp))
                     }
                 }
-                Spacer(Modifier.height(24.dp)); TextButton(onClick = onForgotPin) { Text("Forgot PIN? (Logs you out)", color = Color.Gray, fontSize = 12.sp) }
+                Spacer(modifier = Modifier.height(24.dp)); TextButton(onClick = onForgotPin) { Text("Forgot PIN? (Logs you out)", color = Color.Gray, fontSize = 12.sp) }
             }
         }
     }
@@ -582,7 +579,6 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
 
     LaunchedEffect(currentlyPlaying, selectedTab, tvSessionCode, showProfile) { if (tvSessionCode != null) db.collection("tv_sessions").document(tvSessionCode!!).update("status", if (currentlyPlaying != null) "playing" else "idle", "currentTitle", currentlyPlaying?.title ?: "", "currentTab", selectedTab, "lastSeen", System.currentTimeMillis()) }
 
-    // 🔥 FIX #14: Firestore listener leak on account switch — store registration and remove on dispose
     DisposableEffect(auth.currentUser) {
         val uid = auth.currentUser?.uid
         val reg: ListenerRegistration? = if (uid != null) {
@@ -677,8 +673,6 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
     }
 }
 
-// 🔥 FIX #3 (Home refresh), #4 (timestamp filter), #7 (hide 18+) all applied here.
-// NOTE: pagination removed — loads all movies, sorted by year descending client-side.
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(gridState: LazyGridState, theme: ThemeConfig, profileName: String, userVipExpiry: Long, kidsMode: Boolean, searchQuery: String, onDetails: (Movie) -> Unit, isMoviesTab: Boolean = false) {
@@ -853,7 +847,6 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     LaunchedEffect(Unit) { FirebaseFirestore.getInstance().collection("config").document("admin").addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) dbAdminPin = doc.getString("adminPin") ?: "123456" } }
 
     var profileHistory by remember { mutableStateOf<List<Pair<Movie, Float>>>(emptyList()) }
-    // 🔥 FIX #12: Continue Watching now updates live via snapshot listener
     DisposableEffect(profileName) {
         val uid = auth.currentUser?.uid
         if (uid == null) return@DisposableEffect onDispose { }
@@ -913,7 +906,6 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
 
                         SettingsRow(icon = Icons.Default.Devices, title = "Manage Active Devices", onClick = { showDeviceManager = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
-                        // 🔥 FIX #7: Match with Stranger is now reachable
                         SettingsRow(icon = Icons.Default.People, title = "Match with Stranger", onClick = { showStrangerMatch = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
                         if (!isTv) { SettingsRow(icon = Icons.Default.SettingsRemote, title = "TV Remote Control", onClick = { showTvRemoteDialog = true }, iconTint = theme.primary, titleColor = theme.primary); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
@@ -931,8 +923,6 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
                         SettingsRowWithSwitch(icon = Icons.Default.Group, title = "Watch Party Alerts", checked = isPartyAlerts, onCheckedChange = { isPartyAlerts = it; SettingsManager.setPartyAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                         SettingsRowWithSwitch(icon = Icons.Default.Download, title = "Download Alerts", checked = isDownloadAlerts, onCheckedChange = { isDownloadAlerts = it; SettingsManager.setDownloadAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                         SettingsRowWithSwitch(icon = Icons.Default.SystemUpdate, title = "App Update Alerts", checked = isUpdateAlerts, onCheckedChange = { isUpdateAlerts = it; SettingsManager.setUpdateAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-
-                        // 🔥 Server Region toggle REMOVED — no consumer reads it. Ask me what it should do when ready.
 
                         SettingsRow(icon = Icons.Default.Restore, title = "Reset App Settings", onClick = {
                             SettingsManager.resetAllSettings(context)
@@ -979,7 +969,6 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     }
     if (showTrivia) StealVipTriviaDialog(theme = theme, onDismiss = { showTrivia = false }, userUid = auth.currentUser?.uid ?: "")
     if (showPremiumName) PremiumUsernameDialog(theme = theme, onDismiss = { showPremiumName = false })
-    // 🔥 FIX #7: Stranger Match dialog now passes a real Movie back
     if (showStrangerMatch) StrangerMatchDialog(
         onDismiss = { showStrangerMatch = false },
         onMatchFound = { movie -> onPlay(movie); showStrangerMatch = false }
@@ -1042,17 +1031,19 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
     var showDownloadDialog by remember { mutableStateOf(false) }; var downloadUrlToUse by remember { mutableStateOf("") }; var downloadTitleToUse by remember { mutableStateOf("") }
     var showWatchPartyDialog by remember { mutableStateOf(false) }
     var partyCodeInput by remember { mutableStateOf("") }
-    var showDataAlert by remember { mutableStateOf(false) }
+    var showDownloadDataAlert by remember { mutableStateOf(false) }
+    var pendingDownloadUrl by remember { mutableStateOf("") }
+    var pendingDownloadTitle by remember { mutableStateOf("") }
 
     if (showDownloadDialog) AlertDialog(onDismissRequest = { showDownloadDialog = false }, title = { Text("Download Options", color = Color.White) }, text = { Text("Where would you like to save this video?", color = Color.Gray) }, confirmButton = { Button(onClick = { downloadFile(context, downloadUrlToUse, "$downloadTitleToUse.mp4", saveToPublic = true); showDownloadDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)), shape = RoundedCornerShape(50)) { Text("Direct to Phone") } }, dismissButton = { Button(onClick = { downloadFile(context, downloadUrlToUse, "$downloadTitleToUse.mp4", saveToPublic = false); showDownloadDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray), shape = RoundedCornerShape(50)) { Text("In-App Download") } }, containerColor = Color(0xFF15171E))
 
-    if (showDataAlert) {
+    if (showDownloadDataAlert) {
         AlertDialog(
-            onDismissRequest = { showDataAlert = false },
+            onDismissRequest = { showDownloadDataAlert = false },
             title = { Text("Data Warning", color = Color.White) },
-            text = { Text("You are on Mobile Data. This video will consume a large amount of data. Continue?", color = Color.Gray) },
-            confirmButton = { Button(onClick = { showDataAlert = false; onPlay(movie) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))) { Text("Watch") } },
-            dismissButton = { TextButton(onClick = { showDataAlert = false }) { Text("Cancel", color = Color.Gray) } },
+            text = { Text("You are on Mobile Data. Downloading this video will consume a large amount of data. Continue?", color = Color.Gray) },
+            confirmButton = { Button(onClick = { showDownloadDataAlert = false; downloadUrlToUse = pendingDownloadUrl; downloadTitleToUse = pendingDownloadTitle; showDownloadDialog = true }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))) { Text("Download") } },
+            dismissButton = { TextButton(onClick = { showDownloadDataAlert = false }) { Text("Cancel", color = Color.Gray) } },
             containerColor = Color(0xFF15171E)
         )
     }
@@ -1067,13 +1058,15 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
             item {
                 if (!isSeries) {
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { vibrate(context, true); onPlay(movie) }, modifier = Modifier.weight(1f).height(56.dp).shadow(12.dp, RoundedCornerShape(50), spotColor = Color.White, ambientColor = Color.White), colors = ButtonDefaults.buttonColors(containerColor = Color.White), shape = RoundedCornerShape(50)) { Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(8.dp)); Text(if (isLocked) "Unlock VIP" else "Play Now", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold) };
                         Button(onClick = {
-                            vibrate(context, true)
+                            if (!isVipUser) { onShowVipModal(); return@Button }
                             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                            val isWifi = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-                            if (!isWifi) showDataAlert = true else onPlay(movie)
-                        }, modifier = Modifier.weight(1f).height(56.dp).shadow(12.dp, RoundedCornerShape(50), spotColor = Color.White, ambientColor = Color.White), colors = ButtonDefaults.buttonColors(containerColor = Color.White), shape = RoundedCornerShape(50)) { Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(28.dp)); Spacer(Modifier.width(8.dp)); Text(if (isLocked) "Unlock VIP" else "Play Now", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold) };
-                        Button(onClick = { if (isVipUser) { downloadUrlToUse = movie.videoUrl; downloadTitleToUse = movie.title; showDownloadDialog = true } else onShowVipModal() }, modifier = Modifier.height(56.dp).width(64.dp).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(50)), colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { Box(contentAlignment = Alignment.TopEnd) { Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.padding(top = 8.dp)); Box(modifier = Modifier.padding(4.dp).background(Color(0xFFE50914), RoundedCornerShape(4.dp)).padding(horizontal = 3.dp, vertical = 1.dp)) { Text("PRO", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Black) } } }
+                            val nc = cm.getNetworkCapabilities(cm.activeNetwork)
+                            val isUnlimited = nc?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true || nc?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+                            if (isUnlimited) { downloadUrlToUse = movie.videoUrl; downloadTitleToUse = movie.title; showDownloadDialog = true }
+                            else { pendingDownloadUrl = movie.videoUrl; pendingDownloadTitle = movie.title; showDownloadDataAlert = true }
+                        }, modifier = Modifier.height(56.dp).width(64.dp).border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(50)), colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) { Box(contentAlignment = Alignment.TopEnd) { Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.padding(top = 8.dp)); Box(modifier = Modifier.padding(4.dp).background(Color(0xFFE50914), RoundedCornerShape(4.dp)).padding(horizontal = 3.dp, vertical = 1.dp)) { Text("PRO", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Black) } } }
 
                         Button(onClick = { showWatchPartyDialog = true }, modifier = Modifier.height(56.dp).width(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)), shape = RoundedCornerShape(50), contentPadding = PaddingValues(0.dp)) {
                             Icon(Icons.Default.Group, "Watch Party", tint = Color.White)
@@ -1088,14 +1081,20 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
                 items(movie.episodes) { ep ->
                     val epLabel = "${ep.season} • ${ep.episode}"
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp).clickable { vibrate(context); if (isLocked) onPlay(movie) else { selectedEpisode = ep; onPlay(Movie(title = "$epLabel - ${movie.title}", videoUrl = ep.url, subtitleUrl = ep.subtitleUrl, isAdult = movie.isAdult, yocId = movie.yocId)) } }, colors = CardDefaults.cardColors(containerColor = if (selectedEpisode == ep) Color.White else Color(0xFF15171E).copy(alpha = 0.7f)), border = BorderStroke(1.dp, if (selectedEpisode == ep) Color.White else Color.White.copy(alpha = 0.1f)), shape = RoundedCornerShape(16.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text(epLabel, color = if (selectedEpisode == ep) Color.Black else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.PlayArrow, "Play", tint = if (selectedEpisode == ep) Color.Black else Color.White); Spacer(Modifier.width(16.dp)); IconButton(onClick = { if (isVipUser) { downloadUrlToUse = ep.url; downloadTitleToUse = "${movie.title} $epLabel"; showDownloadDialog = true } else onShowVipModal() }) { Icon(Icons.Default.Download, "Download", tint = if (selectedEpisode == ep) Color.Black else Color.White) } } }
+                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text(epLabel, color = if (selectedEpisode == ep) Color.Black else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.PlayArrow, "Play", tint = if (selectedEpisode == ep) Color.Black else Color.White); Spacer(Modifier.width(16.dp)); IconButton(onClick = {
+                            if (!isVipUser) { onShowVipModal(); return@IconButton }
+                            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                            val nc = cm.getNetworkCapabilities(cm.activeNetwork)
+                            val isUnlimited = nc?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true || nc?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+                            if (isUnlimited) { downloadUrlToUse = ep.url; downloadTitleToUse = "${movie.title} $epLabel"; showDownloadDialog = true }
+                            else { pendingDownloadUrl = ep.url; pendingDownloadTitle = "${movie.title} $epLabel"; showDownloadDataAlert = true }
+                        }) { Icon(Icons.Default.Download, "Download", tint = if (selectedEpisode == ep) Color.Black else Color.White) } } }
                     }
                 }
             }
         }
     }
 
-    // 🔥 Watch Party "Create New Party" now writes isPublic + movieUrl so Stranger Match can find it
     if (showWatchPartyDialog) {
         AlertDialog(
             onDismissRequest = { showWatchPartyDialog = false },
@@ -1186,7 +1185,6 @@ fun MovieCard(movie: Movie, theme: ThemeConfig, profileName: String, userVipExpi
         Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) { Text(text = movie.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp); Spacer(Modifier.height(3.dp)); Text(text = "${movie.videoTag} • ${movie.year}", color = if (movie.isVip) Color(0xFFFCDC04) else Color.LightGray, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         if (isLocked) Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Lock, "Locked", tint = Color(0xFFFCDC04), modifier = Modifier.size(32.dp)) }
         if (movie.isAdult) Box(modifier = Modifier.align(Alignment.TopStart).padding(6.dp).background(Color.Red, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 2.dp)) { Text("18+", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black) }
-        // 🔥 FIX #13: Favorites first-tap now falls back to set(merge) if update fails (missing map field)
         IconButton(onClick = {
             if (uid != null) {
                 vibrate(context, true)
@@ -1472,7 +1470,6 @@ fun MerchStoreScreen(theme: ThemeConfig, onBack: () -> Unit) {
     }
 }
 
-// 🔥 FIX #7: Stranger Match now works — finds a public party or creates one from a featured movie.
 @Composable
 fun StrangerMatchDialog(onDismiss: () -> Unit, onMatchFound: (Movie) -> Unit) {
     val db = FirebaseFirestore.getInstance()
@@ -1547,7 +1544,6 @@ fun StealVipTriviaDialog(theme: ThemeConfig, onDismiss: () -> Unit, userUid: Str
     )
 }
 
-// 🔥 FIX #3: Premium Username now actually saves to Firestore + checks uniqueness
 @Composable
 fun PremiumUsernameDialog(theme: ThemeConfig, onDismiss: () -> Unit) {
     val context = LocalContext.current
