@@ -102,6 +102,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+// 🔥 ADDED: Data class to hold actual video qualities from the manifest
 data class VideoQuality(
     val label: String,
     val width: Int,
@@ -111,6 +112,7 @@ data class VideoQuality(
     val trackIndex: Int
 )
 
+// 🔥 ADDED: Data class for Watch Party Chat
 data class ChatMessage(
     val sender: String,
     val text: String,
@@ -127,10 +129,10 @@ fun PlayerScreen(
     subtitleUrl: String? = null,
     tvSessionCode: String? = null,
     yocId: String? = null,
-    partyCode: String? = null,
-    isHost: Boolean = false,
-    movieId: String? = null,        // 🔥 ADDED FOR HISTORY
-    profileName: String? = null,    // 🔥 ADDED FOR HISTORY
+    partyCode: String? = null,  
+    isHost: Boolean = false,    
+    movieId: String? = null,        
+    profileName: String? = null,    
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -167,6 +169,7 @@ fun PlayerScreen(
     var sleepTimerMillis by remember { mutableLongStateOf(0L) }
     
     var smartPauseEnabled by remember { mutableStateOf(false) }
+
     var isAudioOnly by remember { mutableStateOf(false) }
 
     var hasError by remember { mutableStateOf(false) }
@@ -177,13 +180,16 @@ fun PlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
 
     var dataUsedMb by remember { mutableDoubleStateOf(0.0) }
+
     val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     var batteryLevel by remember { mutableIntStateOf(batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)) }
 
     val trackSelector = remember { DefaultTrackSelector(context) }
     var currentQuality by remember { mutableStateOf("Auto") }
+    
     var availableQualities by remember { mutableStateOf<List<VideoQuality>>(emptyList()) }
     val tokenState = remember { mutableStateOf<String?>(null) }
+
     val focusRequester = remember { FocusRequester() }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -195,6 +201,7 @@ fun PlayerScreen(
     var gestureValue by remember { mutableFloatStateOf(0f) } 
     var seekPreviewTime by remember { mutableLongStateOf(0L) }
 
+    // 🔥 CHAT STATE
     var showChat by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
@@ -250,8 +257,27 @@ fun PlayerScreen(
             .build()
     }
 
-    // 🔥 ADDED: SAVE WATCH HISTORY EVERY 10 SECONDS
+    // 🔥 BATTERY SAVER
+    LaunchedEffect(Unit) {
+        while (true) {
+            batteryLevel = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (batteryLevel < 15 && currentQuality != "144p" && !isAudioOnly) {
+                currentQuality = "144p"
+                trackSelector.parameters = trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(640, 360) 
+                    .setMaxVideoBitrate(500000)
+                    .build()
+            }
+            delay(60000)
+        }
+    }
+
+    // 🔥 SAVE WATCH HISTORY EVERY 10 SECONDS (WITH INCOGNITO CHECK)
     LaunchedEffect(movieId, profileName, exoPlayer) {
+        // 🔥 FEATURE 33: INCOGNITO MODE CHECK
+        if (SettingsManager.isIncognito(context)) return@LaunchedEffect
+        
         if (!movieId.isNullOrEmpty() && profileName != null) {
             while (true) {
                 if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_READY) {
@@ -271,26 +297,12 @@ fun PlayerScreen(
                         }
                     }
                 }
-                delay(10000) // Save every 10 seconds
+                delay(10000) 
             }
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            batteryLevel = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            if (batteryLevel < 15 && currentQuality != "144p" && !isAudioOnly) {
-                currentQuality = "144p"
-                trackSelector.parameters = trackSelector.buildUponParameters()
-                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .setMaxVideoSize(640, 360)
-                    .setMaxVideoBitrate(500000)
-                    .build()
-            }
-            delay(60000)
-        }
-    }
-
+    // WATCH PARTY SYNC
     LaunchedEffect(partyCode, isHost, exoPlayer) {
         if (partyCode != null && isHost) {
             while (true) {
@@ -500,6 +512,12 @@ fun PlayerScreen(
                             exoPlayer.seekTo(0)
                             try { exoPlayer.prepare() } catch (_: Exception) {}
                             exoPlayer.play()
+                        } else {
+                            // 🔥 FEATURE 1: AUTO-PLAY NEXT EPISODE
+                            if (SettingsManager.isAutoPlay(context) && exoPlayer.hasNextMediaItem()) {
+                                exoPlayer.seekToNext()
+                                exoPlayer.play()
+                            }
                         }
                     }
                     Player.STATE_IDLE -> isBuffering = false
@@ -605,8 +623,8 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose { 
-            // 🔥 SAVE HISTORY ON CLOSE
-            if (!movieId.isNullOrEmpty() && profileName != null) {
+            // 🔥 FEATURE 33: INCOGNITO CHECK ON CLOSE
+            if (!SettingsManager.isIncognito(context) && !movieId.isNullOrEmpty() && profileName != null) {
                 val currentPos = exoPlayer.currentPosition
                 val dur = exoPlayer.duration
                 if (dur > 0 && currentPos > 0) {
@@ -628,7 +646,6 @@ fun PlayerScreen(
         }
     }
 
-    // --- THE REST OF YOUR UI CODE REMAINS EXACTLY THE SAME ---
     Box(
         modifier = Modifier
             .fillMaxSize()
