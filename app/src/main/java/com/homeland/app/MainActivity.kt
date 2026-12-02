@@ -69,6 +69,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Brightness4
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -320,13 +328,15 @@ if (SecurityCheck.isCompromised(this)) {
 
             val db = FirebaseFirestore.getInstance()
             var appTheme by remember { mutableStateOf(ThemeConfig()) }; var isMaintenanceMode by remember { mutableStateOf(false) }; var maintenanceMessage by remember { mutableStateOf("We'll be back soon!") }
+val isAmoledMode = SettingsManager.isAmoled(this@MainActivity)
+val actualBackground = if (isAmoledMode) Color.Black else appTheme.background
             
             LaunchedEffect(Unit) {
                 db.collection("config").document("theme").addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) appTheme = ThemeConfig(Color(android.graphics.Color.parseColor(doc.getString("primary") ?: "#E50914")), Color(android.graphics.Color.parseColor(doc.getString("background") ?: "#0B0C10")), doc.getLong("fontSize")?.toInt() ?: 14, doc.getString("fontUrl") ?: "", doc.getString("bgImageUrl") ?: "") }
                 db.collection("config").document("maintenance").addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) { isMaintenanceMode = doc.getBoolean("active") ?: false; maintenanceMessage = doc.getString("message") ?: "We'll be back soon!" } }
             }
 
-            MaterialTheme(colorScheme = darkColorScheme(primary = appTheme.primary, background = appTheme.background)) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = appTheme.primary, background = actualBackground)) {
                 CheckForUpdates(this@MainActivity)
                 val auth = FirebaseAuth.getInstance(); val currentUser = auth.currentUser
                 var isAuthenticated by remember { mutableStateOf(currentUser != null) }; var showProfileSelector by remember { mutableStateOf(false) }; var currentProfileName by remember { mutableStateOf("Me") }
@@ -613,7 +623,7 @@ fun HomeScreen(gridState: LazyGridState, theme: ThemeConfig, profileName: String
     LaunchedEffect(gridState) { snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }.distinctUntilChanged().collect { index -> if (index != null && index >= movies.size - 4) loadMoreMovies() } }
     LaunchedEffect(Unit) { db.collection("homeland_movies").orderBy("timestamp", Query.Direction.DESCENDING).limit(10).addSnapshotListener { snap, error -> if (error != null) { Toast.makeText(context, "Firebase Error: ${error.message}", Toast.LENGTH_LONG).show(); isLoading = false; return@addSnapshotListener }; if (snap != null && snap.documents.isNotEmpty()) { val fetchedMovies = snap.documents.map { doc -> val episodes = (doc.get("episodes") as? List<Map<String, Any>>)?.map { ep -> Episode(ep["season"] as? String ?: "", ep["episode"] as? String ?: "", ep["url"] as? String ?: "", ep["subtitleUrl"] as? String ?: "") } ?: emptyList(); Movie(id = doc.id, title = doc.getString("title") ?: "", poster = doc.getString("poster") ?: "", videoUrl = doc.getString("videoUrl") ?: "", category = doc.getString("category") ?: "", videoTag = doc.getString("videoTag") ?: "", year = doc.getString("year") ?: "", isVip = doc.getBoolean("isVip") ?: false, isFeatured = doc.getBoolean("isFeatured") ?: false, isAdult = doc.getBoolean("isAdult") ?: false, episodes = episodes, yocId = doc.getString("yocId") ?: "") }; if (movies.isEmpty()) { movies = fetchedMovies; lastVisibleMovie = snap.documents.lastOrNull(); featuredMovies = fetchedMovies.filter { !kidsMode || !it.isAdult }.filter { it.isFeatured }.take(5); if (featuredMovies.isEmpty()) featuredMovies = fetchedMovies.filter { !kidsMode || !it.isAdult }.take(3) }; isLoading = false } } }
 
-    val filteredMovies by remember(movies, kidsMode, searchQuery, selectedCategory, isMoviesTab) { derivedStateOf { movies.filter { (!kidsMode || !it.isAdult) && it.title.contains(searchQuery, true) && (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) && (if (isMoviesTab) it.type != "TV Show" else true) } } }
+    val filteredMovies by remember(movies, kidsMode, searchQuery, selectedCategory, isMoviesTab, isGlobal18) { derivedStateOf { movies.filter { (!kidsMode && !isGlobal18 || !it.isAdult) && it.title.contains(searchQuery, true) && (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) && (if (isMoviesTab) it.type != "TV Show" else true) } } }
 
     if (isLoading && movies.isEmpty()) Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.primary) } 
     else {
@@ -730,6 +740,18 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     var socialLinks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(Unit) { FirebaseFirestore.getInstance().collection("config").document("social_links").addSnapshotListener { snapshot, _ -> if (snapshot != null && snapshot.exists()) socialLinks = mapOf("whatsapp" to (snapshot.getString("whatsapp") ?: ""), "telegram" to (snapshot.getString("telegram") ?: ""), "tiktok" to (snapshot.getString("tiktok") ?: ""), "twitter" to (snapshot.getString("twitter") ?: ""), "instagram" to (snapshot.getString("instagram") ?: "")) } }
     var showTvDialog by remember { mutableStateOf(false) }; var tvCodeInput by remember { mutableStateOf("") }; var showPinDialog by remember { mutableStateOf(false) }; var newPinInput by remember { mutableStateOf("") }; var showCouponDialog by remember { mutableStateOf(false) }; var showAdmin2faDialog by remember { mutableStateOf(false) }; var admin2faInput by remember { mutableStateOf("") }; var admin2faError by remember { mutableStateOf<String?>(null) }; var dbAdminPin by remember { mutableStateOf("123456") }
+    // 🔥 NEW SETTINGS STATES
+var isAmoled by remember { mutableStateOf(SettingsManager.isAmoled(context)) }
+var isIncognito by remember { mutableStateOf(SettingsManager.isIncognito(context)) }
+var isAutoPlay by remember { mutableStateOf(SettingsManager.isAutoPlay(context)) }
+var isGlobal18 by remember { mutableStateOf(SettingsManager.isGlobal18Filter(context)) }
+var serverRegion by remember { mutableStateOf(SettingsManager.getServerRegion(context)) }
+var showRegionDialog by remember { mutableStateOf(false) }
+var isUpdateAlerts by remember { mutableStateOf(SettingsManager.isUpdateAlerts(context)) }
+var isNewReleaseAlerts by remember { mutableStateOf(SettingsManager.isNewReleaseAlerts(context)) }
+var isPartyAlerts by remember { mutableStateOf(SettingsManager.isPartyAlerts(context)) }
+var isDownloadAlerts by remember { mutableStateOf(SettingsManager.isDownloadAlerts(context)) }
+var isBiometric by remember { mutableStateOf(SettingsManager.isBiometric(context)) }
     val prefs = remember { context.getSharedPreferences("homeland_prefs", Context.MODE_PRIVATE) }
     LaunchedEffect(Unit) { FirebaseFirestore.getInstance().collection("config").document("admin").addSnapshotListener { doc, _ -> if (doc != null && doc.exists()) dbAdminPin = doc.getString("adminPin") ?: "123456" } }
 
@@ -771,6 +793,27 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
                         SettingsRow(icon = Icons.Default.Language, title = "${translate("lang", appLanguage)}: $appLanguage", onClick = { showLanguageDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                         SettingsRowWithSwitch(icon = Icons.Default.ChildCare, title = translate("kids", appLanguage), checked = kidsMode, onCheckedChange = onKidsModeChanged); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                         SettingsRowWithSwitch(icon = Icons.Default.Wifi, title = "Wi-Fi Only Streaming", checked = wifiOnlyMode, onCheckedChange = onWifiOnlyChanged); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                        // 🔥 START NEW SETTINGS
+SettingsRowWithSwitch(icon = Icons.Default.PlayCircle, title = "Auto-Play Next Episode", checked = isAutoPlay, onCheckedChange = { isAutoPlay = it; SettingsManager.setAutoPlay(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+SettingsRowWithSwitch(icon = Icons.Default.VisibilityOff, title = "Incognito Mode (No History)", checked = isIncognito, onCheckedChange = { isIncognito = it; SettingsManager.setIncognito(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+SettingsRowWithSwitch(icon = Icons.Default.ChildCare, title = "Hide All 18+ Content", checked = isGlobal18, onCheckedChange = { isGlobal18 = it; SettingsManager.setGlobal18Filter(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+SettingsRowWithSwitch(icon = Icons.Default.Fingerprint, title = "Biometric Login", checked = isBiometric, onCheckedChange = { isBiometric = it; SettingsManager.setBiometric(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+SettingsRowWithSwitch(icon = Icons.Default.Brightness4, title = "AMOLED True Black", checked = isAmoled, onCheckedChange = { isAmoled = it; SettingsManager.setAmoled(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+
+SettingsRowWithSwitch(icon = Icons.Default.Notifications, title = "New Release Alerts", checked = isNewReleaseAlerts, onCheckedChange = { isNewReleaseAlerts = it; SettingsManager.setNewReleaseAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+SettingsRowWithSwitch(icon = Icons.Default.Group, title = "Watch Party Alerts", checked = isPartyAlerts, onCheckedChange = { isPartyAlerts = it; SettingsManager.setPartyAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+SettingsRowWithSwitch(icon = Icons.Default.Download, title = "Download Alerts", checked = isDownloadAlerts, onCheckedChange = { isDownloadAlerts = it; SettingsManager.setDownloadAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+SettingsRowWithSwitch(icon = Icons.Default.SystemUpdate, title = "App Update Alerts", checked = isUpdateAlerts, onCheckedChange = { isUpdateAlerts = it; SettingsManager.setUpdateAlerts(context, it) }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+
+SettingsRow(icon = Icons.Default.Public, title = "Server Region: $serverRegion", onClick = { showRegionDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+
+SettingsRow(icon = Icons.Default.Restore, title = "Reset App Settings", onClick = { 
+    SettingsManager.resetAllSettings(context)
+    Toast.makeText(context, "Settings reset to default", Toast.LENGTH_SHORT).show()
+    isAmoled = false; isIncognito = false; isAutoPlay = true; isGlobal18 = false; serverRegion = "Global"
+    isUpdateAlerts = true; isNewReleaseAlerts = true; isPartyAlerts = true; isDownloadAlerts = true; isBiometric = false
+}, iconTint = Color.Red, titleColor = Color.Red); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+// 🔥 END NEW SETTINGS
                         if (isTv) { SettingsRowWithSwitch(icon = Icons.Default.Save, title = "Auto-Download to USB", checked = autoDownloadUsb, onCheckedChange = { autoDownloadUsb = it; prefs.edit().putBoolean("auto_usb_download", it).apply(); if (it) { val workRequest = OneTimeWorkRequestBuilder<UsbDownloadWorker>().build(); WorkManager.getInstance(context).enqueue(workRequest); Toast.makeText(context, "Downloading latest 5 movies to USB...", Toast.LENGTH_SHORT).show() } }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (!isVip) { SettingsRow(icon = Icons.Default.ConfirmationNumber, title = "Redeem Coupon", onClick = { showCouponDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (!isTv) { SettingsRow(icon = Icons.Default.ShoppingBag, title = "Merch Store", onClick = { showMerch = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
@@ -800,6 +843,26 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
 
     if (showTvRemoteDialog) TVRemoteConnectDialog(theme = theme, onDismiss = { showTvRemoteDialog = false })
     if (showLanguageDialog) AlertDialog(onDismissRequest = { showLanguageDialog = false }, title = { Text("Select Language", color = Color.White) }, text = { Column { listOf("English", "Luganda", "Lunyankole", "Arabic", "Chinese", "Japanese").forEach { lang -> Row(modifier = Modifier.fillMaxWidth().clickable { vibrate(context); onLanguageChanged(lang); showLanguageDialog = false }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = appLanguage == lang, onClick = { onLanguageChanged(lang); showLanguageDialog = false }, colors = RadioButtonDefaults.colors(selectedColor = theme.primary)); Text(lang, color = Color.White, fontSize = 16.sp) } } } }, confirmButton = { TextButton(onClick = { showLanguageDialog = false }) { Text("Close", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
+    if (showRegionDialog) AlertDialog(
+    onDismissRequest = { showRegionDialog = false }, 
+    title = { Text("Select Server Region", color = Color.White) }, 
+    text = { Column { listOf("Global", "Uganda", "Kenya", "USA", "Europe").forEach { region -> 
+        Row(modifier = Modifier.fillMaxWidth().clickable { 
+            serverRegion = region
+            SettingsManager.setServerRegion(context, region)
+            showRegionDialog = false 
+        }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { 
+            RadioButton(selected = serverRegion == region, onClick = { 
+                serverRegion = region
+                SettingsManager.setServerRegion(context, region)
+                showRegionDialog = false 
+            }, colors = RadioButtonDefaults.colors(selectedColor = theme.primary)); 
+            Text(region, color = Color.White, fontSize = 16.sp) 
+        } 
+    } } }, 
+    confirmButton = { TextButton(onClick = { showRegionDialog = false }) { Text("Close", color = Color.Gray) } }, 
+    containerColor = Color(0xFF15171E)
+)
     if (showAdmin2faDialog) AlertDialog(onDismissRequest = { showAdmin2faDialog = false; admin2faInput = ""; admin2faError = null }, title = { Text("Admin 2FA Security", color = Color.White) }, text = { Column { Text("Enter your 6-digit Admin PIN to access the control panel.", color = Color.Gray); Spacer(Modifier.height(8.dp)); OutlinedTextField(value = admin2faInput, onValueChange = { if (it.length <= 6) admin2faInput = it }, placeholder = { Text("6-digit PIN (Default: 123456)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)); if (admin2faError != null) { Spacer(Modifier.height(4.dp)); Text(admin2faError!!, color = Color.Red, fontSize = 12.sp) } } }, confirmButton = { Button(onClick = { if (admin2faInput == dbAdminPin) { showAdminPanel = true; showAdmin2faDialog = false; admin2faInput = ""; admin2faError = null } else { admin2faError = "Incorrect Admin PIN"; admin2faInput = "" } }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary), shape = RoundedCornerShape(50)) { Text("Unlock") } }, dismissButton = { TextButton(onClick = { showAdmin2faDialog = false; admin2faInput = ""; admin2faError = null }) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
     if (showCouponDialog) AlertDialog(onDismissRequest = { showCouponDialog = false }, title = { Text("Redeem Coupon", color = Color.White) }, text = { OutlinedTextField(value = couponCode, onValueChange = { couponCode = it }, placeholder = { Text("Enter Code") }, modifier = Modifier.fillMaxWidth(), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)) }, confirmButton = { Button(onClick = { val db = FirebaseFirestore.getInstance(); db.collection("homeland_coupons").whereEqualTo("code", couponCode.trim()).whereEqualTo("isUsed", false).get().addOnSuccessListener { snap -> if (!snap.isEmpty) { val doc = snap.documents[0]; val days = doc.getLong("days") ?: 7L; val uid = auth.currentUser?.uid ?: return@addOnSuccessListener; db.collection("users").document(uid).update("homelandVipExpiry", System.currentTimeMillis() + (days * 24 * 60 * 60 * 1000L)); db.collection("homeland_coupons").document(doc.id).update("isUsed", true); Toast.makeText(context, "Success! You are now VIP.", Toast.LENGTH_LONG).show(); couponCode = ""; showCouponDialog = false; onSwitchProfile() } else Toast.makeText(context, "Invalid or used code.", Toast.LENGTH_SHORT).show() } }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary), shape = RoundedCornerShape(50)) { Text("Redeem") } }, dismissButton = { TextButton(onClick = { showCouponDialog = false }) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
     if (showPinDialog) AlertDialog(onDismissRequest = { showPinDialog = false }, title = { Text(if (savedPin != null) "Remove App Lock" else "Setup App Lock", color = Color.White) }, text = { if (savedPin != null) Text("Are you sure you want to remove the PIN? Anyone can open the app.", color = Color.Gray) else Column { Text("Enter a 4-digit PIN. You will need this to open the app and watch 18+ content.", color = Color.Gray, fontSize = 13.sp); Spacer(Modifier.height(8.dp)); OutlinedTextField(value = newPinInput, onValueChange = { if (it.length <= 4) newPinInput = it }, placeholder = { Text("Enter 4-digit PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)) } }, confirmButton = { Button(onClick = { if (savedPin != null) { prefs.edit().remove("app_pin").apply(); Toast.makeText(context, "App Lock Removed", Toast.LENGTH_SHORT).show(); showPinDialog = false; onSwitchProfile() } else { if (newPinInput.length == 4) { prefs.edit().putString("app_pin", newPinInput).apply(); Toast.makeText(context, "App Lock Enabled!", Toast.LENGTH_SHORT).show(); showPinDialog = false; newPinInput = ""; onSwitchProfile() } else Toast.makeText(context, "PIN must be 4 digits", Toast.LENGTH_SHORT).show() } }, colors = ButtonDefaults.buttonColors(containerColor = if (savedPin != null) Color.Red else Color(0xFF25D366)), shape = RoundedCornerShape(50)) { Text(if (savedPin != null) "Remove" else "Save PIN") } }, dismissButton = { TextButton(onClick = { showPinDialog = false; newPinInput = "" }) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
