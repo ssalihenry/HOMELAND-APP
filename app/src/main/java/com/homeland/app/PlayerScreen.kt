@@ -1219,12 +1219,3 @@ fun proxyYocUrl(url: String, token: String?, isSeries: Boolean = false): String 
     }
     return out
 }
-
-object SettingsManager {
-    fun isIncognito(context: Context): Boolean {
-        return context.getSharedPreferences("homeland_prefs", Context.MODE_PRIVATE).getBoolean("incognito_mode", false)
-    }
-    fun isAutoPlay(context: Context): Boolean {
-        return context.getSharedPreferences("homeland_prefs", Context.MODE_PRIVATE).getBoolean("auto_play", true)
-    }
-}
