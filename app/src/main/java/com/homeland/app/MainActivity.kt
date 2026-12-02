@@ -544,6 +544,7 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
     var pendingAdultMovie by remember { mutableStateOf<Movie?>(null) }; var showAdultPinPrompt by remember { mutableStateOf(false) }; var adultPinInput by remember { mutableStateOf("") }; var wifiOnlyMode by remember { mutableStateOf(prefs.getBoolean("wifi_only", false)) }
     var showWifiWarning by remember { mutableStateOf(false) }; var pendingPlayMovie by remember { mutableStateOf<Movie?>(null) }
     var showAmbientMode by remember { mutableStateOf(false) }
+    var showJoinPartyDialog by remember { mutableStateOf(false) }
 
     val homeGridState = rememberSaveable(saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     val moviesGridState = rememberSaveable(saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) { androidx.compose.foundation.lazy.grid.LazyGridState() }
@@ -601,12 +602,21 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
         }
     }
 
-    BackHandler(enabled = true) { if (currentlyPlaying != null) currentlyPlaying = null else if (viewingDetails != null) viewingDetails = null else if (showVipModal) showVipModal = false else if (showPaymentDialog) showPaymentDialog = false else if (showAdultPinPrompt) { showAdultPinPrompt = false; pendingAdultMovie = null } else if (showProfile) showProfile = false else if (showAmbientMode) showAmbientMode = false else if (selectedTab != 0) selectedTab = 0 else showExitDialog = true }
+    BackHandler(enabled = true) { if (currentlyPlaying != null) currentlyPlaying = null else if (viewingDetails != null) viewingDetails = null else if (showVipModal) showVipModal = false else if (showPaymentDialog) showPaymentDialog = false else if (showJoinPartyDialog) showJoinPartyDialog = false else if (showAdultPinPrompt) { showAdultPinPrompt = false; pendingAdultMovie = null } else if (showProfile) showProfile = false else if (showAmbientMode) showAmbientMode = false else if (selectedTab != 0) selectedTab = 0 else showExitDialog = true }
 
     if (showAmbientMode) { AmbientModeTV(theme = theme); return }
 
     if (showExitDialog) AlertDialog(onDismissRequest = { showExitDialog = false }, title = { Text("Exit Homeland?", color = Color.White) }, text = { Text("We always welcome you back!", color = Color.Gray) }, confirmButton = { Button(onClick = { (context as? Activity)?.finish() }, colors = ButtonDefaults.buttonColors(containerColor = theme.primary), shape = RoundedCornerShape(50)) { Text("Yes") } }, dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("No", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
     if (showPaymentDialog) PaymentDialog(userEmail = auth.currentUser?.email ?: "Unknown", onDismiss = { showPaymentDialog = false })
+    if (showJoinPartyDialog) {
+        JoinWatchPartyDialog(
+            onDismiss = { showJoinPartyDialog = false },
+            onJoined = { m ->
+                showJoinPartyDialog = false
+                tryPlay(m)
+            }
+        )
+    }
     if (showAdultPinPrompt) AlertDialog(onDismissRequest = { showAdultPinPrompt = false; pendingAdultMovie = null }, title = { Text("18+ Content Locked", color = Color.White) }, text = { Column { Text("Enter your App PIN to watch this movie.", color = Color.Gray); Spacer(Modifier.height(8.dp)); OutlinedTextField(value = adultPinInput, onValueChange = { if (it.length <= 4) adultPinInput = it }, placeholder = { Text("4-digit PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)) } }, confirmButton = { Button(onClick = { if (adultPinInput == savedPin) { val m = pendingAdultMovie; showAdultPinPrompt = false; pendingAdultMovie = null; adultPinInput = ""; if (m != null) tryPlay(m) } else { Toast.makeText(context, "Incorrect PIN", Toast.LENGTH_SHORT).show(); adultPinInput = "" } }, colors = ButtonDefaults.buttonColors(containerColor = Color.Red), shape = RoundedCornerShape(50)) { Text("Unlock") } }, dismissButton = { TextButton(onClick = { showAdultPinPrompt = false; pendingAdultMovie = null; adultPinInput = "" }) { Text("Cancel", color = Color.Gray) } }, containerColor = Color(0xFF15171E))
 
     if (currentlyPlaying != null) { val movie = currentlyPlaying!!; PlayerScreen(title = movie.title, videoUrl = movie.videoUrl, episodes = movie.episodes, startPosition = 0L, subtitleUrl = movie.subtitleUrl.ifBlank { null }, tvSessionCode = tvSessionCode, yocId = movie.yocId, partyCode = movie.partyCode, isHost = movie.isHost, movieId = movie.id, profileName = profileName, onClose = { currentlyPlaying = null }); return }
@@ -625,6 +635,7 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
                 NavigationRailItem(selected = selectedTab == 2, onClick = { vibrate(context); selectedTab = 2 }, icon = { Icon(Icons.Default.VideoLibrary, "Series") }, label = { Text("Series") }, colors = NavigationRailItemDefaults.colors(selectedIconColor = theme.primary, selectedTextColor = theme.primary, unselectedIconColor = Color.Gray))
                 NavigationRailItem(selected = selectedTab == 3, onClick = { vibrate(context); selectedTab = 3 }, icon = { Icon(Icons.Default.Tv, "TV Live") }, label = { Text("TV Live") }, colors = NavigationRailItemDefaults.colors(selectedIconColor = theme.primary, selectedTextColor = theme.primary, unselectedIconColor = Color.Gray))
                 NavigationRailItem(selected = false, onClick = { showAmbientMode = true }, icon = { Icon(Icons.Default.Tune, "Ambient") }, label = { Text("Ambient") }, colors = NavigationRailItemDefaults.colors(selectedIconColor = theme.primary, selectedTextColor = theme.primary, unselectedIconColor = Color.Gray))
+                NavigationRailItem(selected = showJoinPartyDialog, onClick = { showJoinPartyDialog = true }, icon = { Icon(Icons.Default.Group, "Party") }, label = { Text("Party") }, colors = NavigationRailItemDefaults.colors(selectedIconColor = theme.primary, selectedTextColor = theme.primary, unselectedIconColor = Color.Gray))
                 NavigationRailItem(selected = showProfile, onClick = { showProfile = true }, icon = { Icon(Icons.Default.Person, "Profile") }, label = { Text("Profile") }, colors = NavigationRailItemDefaults.colors(selectedIconColor = theme.primary, selectedTextColor = theme.primary, unselectedIconColor = Color.Gray))
             }
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -826,6 +837,7 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     var showTrivia by remember { mutableStateOf(false) }
     var showPremiumName by remember { mutableStateOf(false) }
     var showStrangerMatch by remember { mutableStateOf(false) }
+    var showJoinParty by remember { mutableStateOf(false) }
     var showDeviceManager by remember { mutableStateOf(false) }
 
     val context = LocalContext.current; var showAdminPanel by remember { mutableStateOf(false) }; var showDownloads by remember { mutableStateOf(false) }; var showLanguageDialog by remember { mutableStateOf(false) }; var showTvRemoteDialog by remember { mutableStateOf(false) }; var couponCode by remember { mutableStateOf("") }; val isVip = userVipExpiry > System.currentTimeMillis(); var showPaymentDialog by remember { mutableStateOf(false) }
@@ -908,6 +920,8 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
 
                         SettingsRow(icon = Icons.Default.People, title = "Match with Stranger", onClick = { showStrangerMatch = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
+                        SettingsRow(icon = Icons.Default.Group, title = "Join Watch Party", onClick = { showJoinParty = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+
                         if (!isTv) { SettingsRow(icon = Icons.Default.SettingsRemote, title = "TV Remote Control", onClick = { showTvRemoteDialog = true }, iconTint = theme.primary, titleColor = theme.primary); HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         if (isTv && tvSessionCode != null) { Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Cast, "TV Code", tint = Color(0xFF10B981), modifier = Modifier.size(22.dp)); Spacer(Modifier.width(16.dp)); Column(modifier = Modifier.weight(1f)) { Text("Your TV Control Code", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium); Text("Open the app on your phone to control this TV", color = Color.Gray, fontSize = 11.sp) }; Text(tvSessionCode.replaceFirst("(\\d{3})(\\d{3})".toRegex(), "$1 $2"), color = Color(0xFF10B981), fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp) }; HorizontalDivider(color = Color.White.copy(alpha = 0.05f)) }
                         SettingsRow(icon = Icons.Default.Language, title = "${translate("lang", appLanguage)}: $appLanguage", onClick = { showLanguageDialog = true }); HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
@@ -969,6 +983,15 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     }
     if (showTrivia) StealVipTriviaDialog(theme = theme, onDismiss = { showTrivia = false }, userUid = auth.currentUser?.uid ?: "")
     if (showPremiumName) PremiumUsernameDialog(theme = theme, onDismiss = { showPremiumName = false })
+    if (showJoinParty) {
+        JoinWatchPartyDialog(
+            onDismiss = { showJoinParty = false },
+            onJoined = { m ->
+                showJoinParty = false
+                onPlay(m)
+            }
+        )
+    }
     if (showStrangerMatch) StrangerMatchDialog(
         onDismiss = { showStrangerMatch = false },
         onMatchFound = { movie -> onPlay(movie); showStrangerMatch = false }
@@ -1110,6 +1133,8 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
                                 "isPublic" to true,
                                 "movieUrl" to movie.videoUrl,
                                 "movieTitle" to movie.title,
+                                "yocId" to movie.yocId,
+                                "subtitleUrl" to movie.subtitleUrl,
                                 "isPlaying" to false,
                                 "position" to 0L,
                                 "timestamp" to System.currentTimeMillis()
@@ -1140,8 +1165,26 @@ fun MovieDetailsScreen(movie: Movie, userVipExpiry: Long, onShowVipModal: () -> 
                 Button(
                     onClick = {
                         if (partyCodeInput.length == 6) {
-                            showWatchPartyDialog = false
-                            onPlay(movie.copy(partyCode = partyCodeInput, isHost = false))
+                            FirebaseFirestore.getInstance().collection("watch_parties").document(partyCodeInput).get()
+                                .addOnSuccessListener { doc ->
+                                    if (!doc.exists()) {
+                                        Toast.makeText(context, "Party not found", Toast.LENGTH_SHORT).show()
+                                        return@addOnSuccessListener
+                                    }
+                                    showWatchPartyDialog = false
+                                    val hostMovie = movie.copy(
+                                        title = doc.getString("movieTitle") ?: movie.title,
+                                        videoUrl = doc.getString("movieUrl") ?: movie.videoUrl,
+                                        yocId = doc.getString("yocId") ?: "",
+                                        subtitleUrl = doc.getString("subtitleUrl") ?: "",
+                                        partyCode = partyCodeInput,
+                                        isHost = false
+                                    )
+                                    onPlay(hostMovie)
+                                }
+                                .addOnFailureListener {
+                                    Toast.makeText(context, "Failed to join: ${it.message}", Toast.LENGTH_SHORT).show()
+                                }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
@@ -1481,7 +1524,7 @@ fun StrangerMatchDialog(onDismiss: () -> Unit, onMatchFound: (Movie) -> Unit) {
                 val movieUrl = doc.getString("movieUrl") ?: ""
                 val movieTitle = doc.getString("movieTitle") ?: "Stranger Match"
                 if (movieUrl.isNotBlank()) {
-                    onMatchFound(Movie(title = movieTitle, videoUrl = movieUrl, partyCode = doc.id, isHost = false))
+                    onMatchFound(Movie(title = movieTitle, videoUrl = movieUrl, partyCode = doc.id, isHost = false, yocId = doc.getString("yocId") ?: "", subtitleUrl = doc.getString("subtitleUrl") ?: ""))
                 } else {
                     onDismiss()
                 }
