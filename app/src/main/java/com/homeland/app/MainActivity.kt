@@ -611,7 +611,7 @@ fun HomelandApp(auth: FirebaseAuth, profileName: String, theme: ThemeConfig, sav
     if (showJoinPartyDialog) {
         JoinWatchPartyDialog(
             onDismiss = { showJoinPartyDialog = false },
-            onJoined = { m ->
+            onJoin = { m ->
                 showJoinPartyDialog = false
                 tryPlay(m)
             }
@@ -986,7 +986,7 @@ fun ProfileScreen(auth: FirebaseAuth, profileName: String, userVipExpiry: Long, 
     if (showJoinParty) {
         JoinWatchPartyDialog(
             onDismiss = { showJoinParty = false },
-            onJoined = { m ->
+            onJoin = { m ->
                 showJoinParty = false
                 onPlay(m)
             }
