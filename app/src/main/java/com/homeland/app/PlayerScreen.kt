@@ -92,6 +92,7 @@ import androidx.media3.ui.PlayerView
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -205,11 +206,9 @@ fun PlayerScreen(
     var gestureValue by remember { mutableFloatStateOf(0f) }
     var seekPreviewTime by remember { mutableLongStateOf(0L) }
 
-    // 🔥 SLIDER DRAG STATE — prevents periodic updates from fighting user's drag
     var isSeeking by remember { mutableStateOf(false) }
     var seekPosition by remember { mutableLongStateOf(0L) }
 
-    // 🔥 CHAT STATE
     var showChat by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
@@ -266,7 +265,6 @@ fun PlayerScreen(
             .build()
     }
 
-    // 🔥 BATTERY SAVER — uses flag + label matched to actual cap, auto-restores when battery recovers
     LaunchedEffect(Unit) {
         while (true) {
             batteryLevel = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -291,7 +289,6 @@ fun PlayerScreen(
         }
     }
 
-    // 🔥 SAVE WATCH HISTORY — Incognito checked INSIDE the loop now
     LaunchedEffect(movieId, profileName, exoPlayer) {
         if (!movieId.isNullOrEmpty() && profileName != null) {
             while (true) {
@@ -319,7 +316,6 @@ fun PlayerScreen(
         }
     }
 
-    // WATCH PARTY SYNC (host)
     LaunchedEffect(partyCode, isHost, exoPlayer) {
         if (partyCode != null && isHost) {
             while (true) {
@@ -329,7 +325,8 @@ fun PlayerScreen(
                             "isPlaying" to exoPlayer.isPlaying,
                             "position" to exoPlayer.currentPosition,
                             "timestamp" to System.currentTimeMillis()
-                        )
+                        ),
+                        SetOptions.merge()
                     )
                 }
                 delay(3000)
@@ -337,24 +334,23 @@ fun PlayerScreen(
         }
     }
 
-    // WATCH PARTY SYNC (joiner) — threshold raised from 2000ms → 5000ms
-    LaunchedEffect(partyCode, isHost, exoPlayer) {
-        if (partyCode != null && !isHost) {
-            db.collection("watch_parties").document(partyCode).addSnapshotListener { snapshot, error ->
-                if (snapshot != null && snapshot.exists()) {
-                    val hostIsPlaying = snapshot.getBoolean("isPlaying") ?: false
-                    val hostPosition = snapshot.getLong("position") ?: 0L
+    DisposableEffect(partyCode, isHost, exoPlayer) {
+        if (partyCode == null || isHost) return@DisposableEffect onDispose { }
+        val listener = db.collection("watch_parties").document(partyCode).addSnapshotListener { snapshot, error ->
+            if (snapshot != null && snapshot.exists()) {
+                val hostIsPlaying = snapshot.getBoolean("isPlaying") ?: false
+                val hostPosition = snapshot.getLong("position") ?: 0L
 
-                    if (hostIsPlaying && !exoPlayer.isPlaying) exoPlayer.play()
-                    if (!hostIsPlaying && exoPlayer.isPlaying) exoPlayer.pause()
+                if (hostIsPlaying && !exoPlayer.isPlaying) exoPlayer.play()
+                if (!hostIsPlaying && exoPlayer.isPlaying) exoPlayer.pause()
 
-                    val difference = kotlin.math.abs(exoPlayer.currentPosition - hostPosition)
-                    if (difference > 5000) {
-                        exoPlayer.seekTo(hostPosition)
-                    }
+                val difference = kotlin.math.abs(exoPlayer.currentPosition - hostPosition)
+                if (difference > 5000) {
+                    exoPlayer.seekTo(hostPosition)
                 }
             }
         }
+        onDispose { listener.remove() }
     }
 
     LaunchedEffect(partyCode) {
@@ -375,7 +371,6 @@ fun PlayerScreen(
         }
     }
 
-    // 🔥 CHAT AUTO-SCROLL
     LaunchedEffect(chatMessages.size) {
         if (chatMessages.isNotEmpty()) {
             chatListState.animateScrollToItem(chatMessages.size - 1)
@@ -408,7 +403,6 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
 
-        // 🔥 EPISODE URLs FILTERED for YouTube/DRM — was previously skipped
         val validEpisodes = finalEpisodes.filter { ep ->
             !ep.url.contains("youtube.com", ignoreCase = true) &&
             !ep.url.contains("youtu.be", ignoreCase = true) &&
@@ -534,7 +528,6 @@ fun PlayerScreen(
         trackSelector.parameters = params.build()
     }
 
-    // 🔥 SMART PAUSE — pauses on background/screen-off, resumes on return. Skips PiP.
     DisposableEffect(smartPauseEnabled, lifecycleOwner) {
         if (!smartPauseEnabled || lifecycleOwner == null) return@DisposableEffect onDispose { }
         val observer = LifecycleEventObserver { _, event ->
@@ -552,7 +545,6 @@ fun PlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 🔥 PLAYER LISTENER — moved to DisposableEffect so it's properly removed
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
@@ -637,7 +629,6 @@ fun PlayerScreen(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    // 🔥 POSITION POLLING — separate from listener
     LaunchedEffect(exoPlayer) {
         while (true) {
             if (!isSeeking) {
@@ -662,7 +653,6 @@ fun PlayerScreen(
         }
     }
 
-    // 🔥 SLEEP TIMER — captures volume at fade start, respects user changes, restores correctly
     LaunchedEffect(sleepTimerMillis) {
         if (sleepTimerMillis > 0) {
             delay(1000)
@@ -717,6 +707,7 @@ fun PlayerScreen(
         }
     }
 
+    
     Box(
         modifier = Modifier
             .fillMaxSize()
