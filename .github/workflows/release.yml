@@ -124,6 +124,13 @@ jobs:
         with:
           node-version: '20'
 
+      # 🔥 NEW: WAIT 5 MINUTES FOR BUILD.YML TO FINISH UPLOADING THE APK
+      - name: Wait for APK build to finish
+        if: ${{ !inputs.dry_run }}
+        run: |
+          echo "Waiting 5 minutes for the APK to build and attach to the release..."
+          sleep 300
+
       - name: Publish to Firestore
         if: ${{ !inputs.dry_run }}
         env:
@@ -138,7 +145,6 @@ jobs:
           node <<'NODE_EOF'
           const admin = require('firebase-admin');
           
-          // 🔥 FIX: Automatically detect Base64 and decode it
           let rawSa = process.env.FIREBASE_SERVICE_ACCOUNT.trim();
           if (!rawSa.startsWith('{')) {
             rawSa = Buffer.from(rawSa, 'base64').toString('utf8');
