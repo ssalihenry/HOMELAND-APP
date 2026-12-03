@@ -137,7 +137,14 @@ jobs:
           npm install firebase-admin --silent
           node <<'NODE_EOF'
           const admin = require('firebase-admin');
-          const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+          
+          // 🔥 FIX: Automatically detect Base64 and decode it
+          let rawSa = process.env.FIREBASE_SERVICE_ACCOUNT.trim();
+          if (!rawSa.startsWith('{')) {
+            rawSa = Buffer.from(rawSa, 'base64').toString('utf8');
+          }
+          const sa = JSON.parse(rawSa);
+          
           admin.initializeApp({ credential: admin.credential.cert(sa) });
           const db = admin.firestore();
 
