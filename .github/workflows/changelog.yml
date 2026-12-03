@@ -1,0 +1,93 @@
+name: Auto Changelog → Firestore
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  update-changelog:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find previous tag
+        id: prev_tag
+        run: |
+          CURRENT_TAG="${{ github.ref_name }}"
+          PREV_TAG=$(git tag --sort=-version:refname | grep -v "^${CURRENT_TAG}$" | head -1 || echo "")
+          if [ -z "$PREV_TAG" ]; then
+            echo "No previous tag found — using first commit."
+            PREV_TAG=$(git rev-list --max-parents=0 HEAD | tail -1)
+          fi
+          echo "prev=$PREV_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Generate changelog bullets
+        id: changelog
+        run: |
+          PREV_TAG="${{ steps.prev_tag.outputs.prev }}"
+          echo "Diffing ${PREV_TAG}..HEAD"
+          COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"%s" --no-merges || echo "")
+
+          # Filter noise: drop chore/ci/docs/test/build/style commits
+          BULLETS=$(echo "$COMMITS" \
+            | grep -vE '^(chore|ci|docs|test|build|style)(\(|:)' \
+            | sed -E 's/^feat(\([^)]*\))?: /✨ Feat: /; s/^fix(\([^)]*\))?: /🐛 Fix: /; s/^perf(\([^)]*\))?: /⚡ Perf: /; s/^refactor(\([^)]*\))?: /♻️ Refactor: /' \
+            || echo "")
+
+          if [ -z "$BULLETS" ]; then
+            BULLETS="• General improvements and bug fixes"
+          fi
+
+          echo "bullets<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$BULLETS" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install firebase-admin
+        run: npm install firebase-admin
+
+      - name: Write changelog to Firestore
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          CHANGELOG_BULLETS: ${{ steps.changelog.outputs.bullets }}
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          node <<'NODE_EOF'
+          const admin = require('firebase-admin');
+
+          const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+          admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+          const db = admin.firestore();
+
+          const bullets = process.env.CHANGELOG_BULLETS
+            .split('\n')
+            .map(s => s.trim())
+            .filter(s => s.length > 0);
+
+          const versionName = process.env.VERSION_TAG.replace(/^v/, '');
+
+          db.collection('config').doc('app_version').set(
+            {
+              changelog: bullets,
+              latest_version_name: versionName
+            },
+            { merge: true }
+          )
+          .then(() => {
+            console.log('✅ Firestore updated with', bullets.length, 'changelog items.');
+            process.exit(0);
+          })
+          .catch(err => {
+            console.error('❌ Firestore write failed:', err);
+            process.exit(1);
+          });
+          NODE_EOF
