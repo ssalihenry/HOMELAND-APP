@@ -1,0 +1,173 @@
+name: Release (bump version + tag + changelog)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part of versionName to bump"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      update_url:
+        description: "Override APK URL (leave empty to auto-generate)"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "Dry run (compute + show diff, push nothing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PAT || github.token }}
+
+      - name: Compute next version
+        id: v
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re, pathlib
+          s = pathlib.Path("app/build.gradle").read_text()
+          code = int(re.search(r'versionCode\s+(\d+)', s).group(1))
+          name = re.search(r'versionName\s+"([^"]+)"', s).group(1)
+          parts = [int(x) for x in name.split(".")]
+          while len(parts) < 3:
+              parts.append(0)
+          major, minor, patch = parts[:3]
+          bump = "${{ inputs.bump }}"
+          if bump == "major":
+              major, minor, patch = major + 1, 0, 0
+          elif bump == "minor":
+              minor, patch = minor + 1, 0
+          else:
+              patch += 1
+          print(f"old_code={code}")
+          print(f"old_name={name}")
+          print(f"new_code={code + 1}")
+          print(f"new_name={major}.{minor}.{patch}")
+          PY
+
+      - name: Compute previous tag
+        id: prev
+        run: |
+          PREV=$(git tag --sort=-version:refname | head -1 || true)
+          if [ -z "$PREV" ]; then
+            PREV=$(git rev-list --max-parents=0 HEAD | tail -1)
+          fi
+          echo "tag=$PREV" >> "$GITHUB_OUTPUT"
+          echo "Previous reference: $PREV"
+
+      - name: Bump app/build.gradle
+        env:
+          NEW_CODE: ${{ steps.v.outputs.new_code }}
+          NEW_NAME: ${{ steps.v.outputs.new_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          p = pathlib.Path("app/build.gradle")
+          s = p.read_text()
+          s = re.sub(r'(versionCode\s+)\d+',
+                     lambda m: m.group(1) + os.environ["NEW_CODE"], s, count=1)
+          s = re.sub(r'(versionName\s+)"[^"]*"',
+                     lambda m: m.group(1) + '"' + os.environ["NEW_NAME"] + '"', s, count=1)
+          p.write_text(s)
+          PY
+          git --no-pager diff -- app/build.gradle
+
+      - name: Commit, tag, push
+        if: ${{ !inputs.dry_run }}
+        env:
+          NEW_CODE: ${{ steps.v.outputs.new_code }}
+          NEW_NAME: ${{ steps.v.outputs.new_name }}
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle
+          git commit -m "chore(release): v${NEW_NAME} (build ${NEW_CODE})"
+          git tag -a "v${NEW_NAME}" -m "Release v${NEW_NAME} (build ${NEW_CODE})"
+          git push origin "HEAD:${{ github.ref_name }}"
+          git push origin "v${NEW_NAME}"
+
+      - name: Generate changelog
+        if: ${{ !inputs.dry_run }}
+        id: cl
+        run: |
+          PREV="${{ steps.prev.outputs.tag }}"
+          COMMITS=$(git log "${PREV}..HEAD" --pretty=format:"%s" --no-merges || true)
+          BULLETS=$(echo "$COMMITS" \
+            | grep -vE '^(chore|ci|docs|test|build|style)(\(|:)' \
+            | sed -E 's/^feat(\([^)]*\))?: /✨ Feat: /; s/^fix(\([^)]*\))?: /🐛 Fix: /; s/^perf(\([^)]*\))?: /⚡ Perf: /; s/^refactor(\([^)]*\))?: /♻️ Refactor: /' \
+            || true)
+          if [ -z "$BULLETS" ]; then
+            BULLETS="General improvements and bug fixes"
+          fi
+          echo "bullets<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$BULLETS" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node
+        if: ${{ !inputs.dry_run }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Publish to Firestore
+        if: ${{ !inputs.dry_run }}
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          NEW_CODE: ${{ steps.v.outputs.new_code }}
+          NEW_NAME: ${{ steps.v.outputs.new_name }}
+          BULLETS: ${{ steps.cl.outputs.bullets }}
+          UPDATE_URL_INPUT: ${{ inputs.update_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          npm install firebase-admin --silent
+          node <<'NODE_EOF'
+          const admin = require('firebase-admin');
+          const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+          admin.initializeApp({ credential: admin.credential.cert(sa) });
+          const db = admin.firestore();
+
+          const bullets = process.env.BULLETS
+            .split('\n').map(s => s.trim()).filter(Boolean);
+
+          const autoUrl =
+            `https://github.com/${process.env.REPO}/releases/latest/download/` +
+            `Homeland-v${process.env.NEW_NAME}.apk`;
+
+          db.collection('config').doc('app_version').set({
+            latest_version_code: parseInt(process.env.NEW_CODE, 10),
+            latest_version_name: process.env.NEW_NAME,
+            changelog: bullets,
+            update_url: process.env.UPDATE_URL_INPUT || autoUrl,
+            released_at: admin.firestore.FieldValue.serverTimestamp()
+          }, { merge: true })
+          .then(() => {
+            console.log(`✅ v${process.env.NEW_NAME} (${process.env.NEW_CODE}) published with ${bullets.length} changelog items.`);
+            process.exit(0);
+          })
+          .catch(err => { console.error('❌ Firestore write failed:', err); process.exit(1); });
+          NODE_EOF
+
+      - name: Summary
+        run: |
+          {
+            echo "### Release ${{ inputs.dry_run && '(DRY RUN)' || 'published' }}"
+            echo ""
+            echo "- versionCode: \`${{ steps.v.outputs.old_code }}\` → \`${{ steps.v.outputs.new_code }}\`"
+            echo "- versionName: \`${{ steps.v.outputs.old_name }}\` → \`${{ steps.v.outputs.new_name }}\`"
+            echo "- Previous ref: \`${{ steps.prev.outputs.tag }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
