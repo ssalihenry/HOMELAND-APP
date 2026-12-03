@@ -8,10 +8,13 @@ import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -27,6 +30,9 @@ import java.net.URL
 fun CheckForUpdates(activity: Activity) {
     var updateAvailable by remember { mutableStateOf(false) }
     var updateUrl by remember { mutableStateOf("") }
+    var latestVersionName by remember { mutableStateOf("") }
+    var changelog by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showChangelog by remember { mutableStateOf(false) }
     var isDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableStateOf(0) }
     var downloadId by remember { mutableStateOf(-1L) }
@@ -36,11 +42,25 @@ fun CheckForUpdates(activity: Activity) {
         db.collection("config").document("app_version").get()
             .addOnSuccessListener { doc ->
                 if (doc.exists()) {
-                    val latestVersion: Long = doc.getLong("latest_version_code") ?: 1L
+                    val latestVersionCode: Long = doc.getLong("latest_version_code") ?: 1L
                     val currentVersion: Long = BuildConfig.VERSION_CODE.toLong()
-                    
-                    if (latestVersion > currentVersion) {
+
+                    if (latestVersionCode > currentVersion) {
                         updateUrl = doc.getString("update_url") ?: ""
+                        latestVersionName = doc.getString("latest_version_name")
+                            ?: latestVersionCode.toString()
+
+                        // Read changelog — supports BOTH Array<String> and newline-separated String
+                        val raw = doc.get("changelog")
+                        changelog = when (raw) {
+                            is List<*> -> raw.filterIsInstance<String>()
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                            is String -> raw.split("\n")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                            else -> emptyList()
+                        }
                         updateAvailable = true
                     }
                 }
@@ -85,9 +105,20 @@ fun CheckForUpdates(activity: Activity) {
         AlertDialog(
             onDismissRequest = { },
             title = { Text("Update Required", color = Color.White, fontSize = 20.sp) },
-            text = { 
+            text = {
                 Column {
                     Text("A new version of Homeland is available. You must update to continue.", color = Color.Gray)
+
+                    if (changelog.isNotEmpty() && !isDownloading) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = { showChangelog = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE50914))
+                        ) {
+                            Text("✨ What's New in v$latestVersionName")
+                        }
+                    }
+
                     if (isDownloading) {
                         Spacer(modifier = Modifier.height(16.dp))
                         LinearProgressIndicator(progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxWidth(), color = Color(0xFFE50914))
@@ -106,14 +137,14 @@ fun CheckForUpdates(activity: Activity) {
                                     try {
                                         // This resolves the GitHub 302 redirect
                                         val finalUrl = resolveRedirect(updateUrl)
-                                        
+
                                         val request = DownloadManager.Request(Uri.parse(finalUrl))
                                         request.setTitle("Homeland Update")
                                         request.setDescription("Downloading new version...")
                                         request.setMimeType("application/vnd.android.package-archive")
                                         request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                                         request.setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, "homeland_update.apk")
-                                        
+
                                         val downloadManager = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                                         downloadId = downloadManager.enqueue(request)
                                     } catch (e: Exception) {
@@ -133,6 +164,56 @@ fun CheckForUpdates(activity: Activity) {
             },
             containerColor = Color(0xFF15171E)
         )
+    }
+
+    if (showChangelog) {
+        ModalBottomSheet(
+            onDismissRequest = { showChangelog = false },
+            containerColor = Color(0xFF15171E)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    "What's New in v$latestVersionName",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Here's what changed in this update.",
+                    color = Color.Gray,
+                    fontSize = 14.sp
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+
+                changelog.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Text("•", color = Color(0xFFE50914), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(item, color = Color.White, fontSize = 15.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(28.dp))
+                Button(
+                    onClick = { showChangelog = false },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                ) {
+                    Text("Got it")
+                }
+            }
+        }
     }
 }
 
@@ -163,7 +244,7 @@ private fun resolveRedirect(url: String): String {
 private fun installApk(activity: Activity, downloadId: Long) {
     val downloadManager = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     val uri = downloadManager.getUriForDownloadedFile(downloadId)
-    
+
     if (uri != null) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
